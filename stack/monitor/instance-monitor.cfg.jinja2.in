@@ -414,12 +414,6 @@ promise = check_partition_deployment_state
 name = buildout-${slap-connection:partition-id}-status.py
 config-monitor-url = ${monitor-instance-parameter:monitor-base-url}
 
-[promise-check-free-disk-space]
-<= monitor-promise-base
-promise = check_free_disk_space
-name = check-free-disk-space.py
-config-collectordb = ${monitor-instance-parameter:collector-db}
-
 [macro.cron-with-promise]
 recipe = slapos.recipe.build
 macro-bang-on-failure = false
@@ -499,7 +493,6 @@ depends =
   ${monitor-bootstrap-promise:name}
   ${monitor-symlink:recipe}
   ${promise-check-slapgrid:recipe}
-  ${promise-check-free-disk-space:recipe}
   ${logrotate-entry-monitor-httpd:name}
   ${logrotate-entry-monitor-data:name}
   ${logrotate-entry-monitor-promise-history:name}
