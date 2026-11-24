@@ -1,0 +1,53 @@
+From 15e7c28ceef85bd6f2335bcbf3bf341dcbaa1c2c Mon Sep 17 00:00:00 2001
+From: Gil Forcada Codinachs <gil.gnome@gmail.com>
+Date: Sat, 1 Mar 2025 08:53:52 +0100
+Subject: [PATCH 01/19] Drop pkg_resources usage (#146)
+
+* chore: replace pkg_resources with importlib.metadata
+
+* Update CHANGES
+---
+ CHANGES.rst                   | 1 +
+ src/Products/CMFCore/utils.py | 7 ++++---
+ 2 files changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/CHANGES.rst b/CHANGES.rst
+index fe26208..d9e96f4 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -4,6 +4,7 @@ Products.CMFCore Changelog
+ 3.7 (unreleased)
+ ----------------
+ 
++- Drop `pkg_resources` usage
+ 
+ 3.6 (2024-10-02)
+ ----------------
+diff --git a/src/Products/CMFCore/utils.py b/src/Products/CMFCore/utils.py
+index b6a8a27..1c1d49e 100644
+--- a/src/Products/CMFCore/utils.py
++++ b/src/Products/CMFCore/utils.py
+@@ -22,7 +22,8 @@ from os import path as os_path
+ from os.path import abspath
+ from warnings import warn
+ 
+-import pkg_resources
++from importlib.metadata import distribution
++from importlib.metadata import PackageNotFoundError
+ 
+ from AccessControl.class_init import InitializeClass
+ from AccessControl.Permission import Permission
+@@ -62,8 +63,8 @@ from .interfaces import ICachingPolicyManager
+ 
+ HAS_ZSERVER = True
+ try:
+-    dist = pkg_resources.get_distribution('ZServer')
+-except pkg_resources.DistributionNotFound:
++    dist = distribution('ZServer')
++except PackageNotFoundError:
+     HAS_ZSERVER = False
+ 
+ SUBTEMPLATE = '__SUBTEMPLATE__'
+-- 
+2.52.0
+
