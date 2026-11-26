@@ -137,6 +137,37 @@
           "type": "integer",
           "minimum": 0,
           "default": 1024
+        },
+        "mua-access": {
+          "title": "Mail Client Access",
+          "description": "Host names that mail clients use to connect to this server. To use a certificate for these host names instead of the self-signed certificate, send a PEM bundle of the private key and the certificate chain with an HTTP PUT request to the published keystore-url. The client certificate of the request must be valid, and its common name must be one of these host names, or the wildcard for the parent domain of one of them.",
+          "type": "object",
+          "properties": {
+            "imap-domain": {
+              "title": "IMAP Host Name",
+              "description": "Host name of the IMAP server, for example imap.example.com",
+              "type": "string",
+              "pattern": "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
+            },
+            "smtp-domain": {
+              "title": "SMTP Host Name",
+              "description": "Host name of the SMTP server, for example smtp.example.com. Postfix also uses it as its host name. It can be the same as the IMAP host name.",
+              "type": "string",
+              "pattern": "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$"
+            },
+            "ca-certificate": {
+              "title": "CA Certificate",
+              "description": "PEM encoded root certificate that must sign the certificate sent to the keystore, and the client certificate of the request. If not set, the public certificate authorities are used.",
+              "textarea": true,
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "imap-domain",
+            "smtp-domain"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
