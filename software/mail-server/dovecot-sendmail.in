@@ -23,7 +23,8 @@
 #   class is local data.
 # The body and all other header fields stay unchanged.
 import os, shutil, subprocess, sys
-from email.utils import getaddresses
+from email.header import decode_header, make_header
+from email.utils import formataddr, getaddresses
 SENDMAIL = '${wrapper-sendmail:wrapper-path}'
 REMOVED = {b'from', b'dkim-signature', b'x-bogosity'}
 def name(field):
@@ -78,10 +79,28 @@ if is_redirect:
   field_list = [f if f.endswith(b'\n') else f + eol for f in field_list]
   name_list = [name(f) for f in field_list]
   added_list = []
+  from_field = field_list[name_list.index(b'from')]
   if b'from' in name_list and b'reply-to' not in name_list:
-    from_field = field_list[name_list.index(b'from')]
     added_list.append(b'Reply-To:' + value(from_field))
-  added_list.append(b'From: ' + sender + eol)
+  parsed_from_addresses = getaddresses([
+    from_field.strip().decode('utf-8', 'surrogateescape')
+  ])
+  if not parsed_from_addresses:
+    from_name, from_address = None, "Missing FROM"
+  else:
+    from_name, from_address = parsed_from_addresses[0]
+  sender_address = sender.decode('utf-8', 'surrogateescape')
+  sender_domain = sender_address.split('@')[-1]
+  recipient_domain = recipient_list[0].split('@')[-1]
+  if from_name:
+    from_name = str(make_header(decode_header(from_name)))
+    from_name = '%s (%s) via' % (from_name, from_address)
+  else:
+    from_name = from_address + ' via'
+  if recipient_domain != sender_domain:
+    from_name = from_name.replace('@', ' at ')
+  from_value = os.fsencode(formataddr((from_name, sender_address)))
+  added_list.append(b'From: ' + from_value + eol)
   added_list.append(b'X-Forwarded-To: ' + recipient + eol)
   field_list = added_list + [
     f for f in field_list if name(f) not in REMOVED]
