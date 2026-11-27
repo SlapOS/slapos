@@ -42,10 +42,28 @@ context =
   key key httpd-ssl:key
   key document_root :root
 
+[apache-httpd]
+recipe = slapos.cookbook:wrapper
+wrapper-path = ${directory:bin}/apache-httpd
+command-line = "{{ apache_location }}/bin/httpd" -f "${apache-conf:output}" -DFOREGROUND
+
+[httpd-wrapper]
+recipe = slapos.recipe.template:jinja2
+url = {{ template_monitor_httpd_wrapper }}
+output = ${directory:bin}/httpd-wrapper
+pid-file = ${apache-conf:pid-file}
+monitor-httpd-wrapper-path = ${apache-httpd:wrapper-path}
+monitor-httpd-conf = ${apache-conf:output}
+context =
+    key pid_file :pid-file
+    key monitor_httpd_wrapper_path :monitor-httpd-wrapper-path
+    key monitor_httpd_conf :monitor-httpd-conf
+    raw dash_binary {{ dash_executable_location }}
+
 [httpd]
 recipe = slapos.cookbook:wrapper
 wrapper-path = ${directory:services}/httpd
-command-line = "{{ apache_location }}/bin/httpd" -f "${apache-conf:output}" -DFOREGROUND
+command-line = ${httpd-wrapper:output}
 
 [httpd-graceful]
 recipe = collective.recipe.template
