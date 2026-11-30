@@ -15,10 +15,198 @@ Releases
    :depth: 1
    :backlinks: none
 
-Unreleased
+1.0.531 (2026-11-30)
 --------------------
 
-Changes on ``master`` since 1.0.519 (`compare <https://lab.nexedi.com/nexedi/slapos/-/compare/1.0.519...master>`__).
+Tag `1.0.531 <https://lab.nexedi.com/nexedi/slapos/-/tags/1.0.531>`__.
+
+Frontend node information, log access and replication moved to ``shared-information-url``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[user]**
+
+**Breaking:** a slave no longer publishes ``log-access-url``,
+``replication_number`` and ``frontend-node-N-node-information-json``. It
+publishes ``shared-information-url`` instead: a JSON document with
+``log-access-url``, ``replication_number`` and ``frontend-node-information``
+(the ``node-id`` and ``version-hash-history`` of each frontend node, to
+resolve the ``Via`` header). The URL carries the credentials: the slave
+reference as the user and a password generated per slave, like
+``log-access-url``. The URL does not change; the document follows the
+cluster. Read these values from the document.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
+
+Accept-Encoding with q-values reaches the backend unchanged
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[user]**
+
+``normalize-accept-encoding`` now passes a client's ``Accept-Encoding``
+with q-values, like ``gzip;q=0``, or with other unusual values to the
+backend unchanged.
+(`!2296 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2296>`__)
+
+Introspection endpoints of a frontend node listen only on IPv6
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The slave and the trafficserver introspection servers of a frontend
+node bind only to IPv6.
+(`!2287 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2287>`__)
+
+Network exposure information provided
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The "Network exposure" section of the README tells where to find each
+socket of the cluster and its client, to write the firewall rules.
+(`!2287 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2287>`__)
+
+An HTTP/3 request does not stop during a frontend reload
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[user]**
+
+When the frontend haproxy reloads, an HTTP/3 connection can complete its
+handshake on the stopping haproxy worker. Before, the request on this
+connection got no response until the client timeout. The stopping worker
+now refuses the connection at once, so the client can retry. This is a
+backport of the haproxy fix for
+`haproxy issue #3578 <https://github.com/haproxy/haproxy/issues/3578>`__.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
+
+A stopping frontend haproxy worker does not use full CPUs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+Before, a stopping frontend haproxy worker with an HTTP/3 connection
+that it could not accept used one or more full CPUs until its connections
+closed. The same haproxy backport removes this loop.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
+
+The frontend reloads haproxy and waits for the new configuration
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The frontend haproxy has a master CLI socket,
+``var/run/frontend-haproxy-master.sock``. A configuration or certificate
+change reloads haproxy through this socket and waits until the new
+worker serves. A failed reload is reported by the command that requested
+it. Before, the reload signal returned at once, so a new certificate was
+served a moment later. The upgrade restarts the frontend haproxy once, as
+its command line changes.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
+
+A frontend without a published CSR URL is reported as not ready
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+While a frontend node has not published its CSR URL, or kedifa its CA
+URL, the master partition logs ``Not ready: CSR URL not published yet``
+(or ``CA URL``) with the done file it waits for, and retries on the next
+run. Before, the node log showed a
+``ValueError`` traceback of ``smart-caucase-signer``.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
+
+All slave switches accept the same boolean values
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[user]**
+
+``disable-no-cache-request`` and ``websocket-transparent`` accept
+``yes``, ``no``, ``1``, ``0`` and any case of ``true`` and ``false``,
+like the other slave switches. Before, the schema accepted only ``true``
+and ``false`` and rejected the slave on other values that the frontend
+understands.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
+
+The frontend configuration promises tolerate a transient failure
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+``frontend-frontend-haproxy-configuration-promise``,
+``backend-haproxy-configuration`` and ``slave-introspection-configuration``
+report an anomaly only after 5 failed checks in a row, instead of on the
+first one: the configuration of a busy frontend node fails the check for a
+moment while a slave change propagates. The partition is still reprocessed
+at the first failure.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
+
+The master partition checks its logrotate setup
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The master partition has the ``promise-logrotate-setup`` promise, like the
+other partitions: a broken logrotate configuration is reported instead of
+going unnoticed until the logs stop rotating.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
+
+The error-page-manager no longer restarts when slaves change
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The master partition passes the error-page-manager only the references of
+its slaves, so a change of a slave's parameters no longer re-requests the
+error-page-manager. When a slave is added or removed, the running
+error-page-manager reloads the slave list and drops the pages of removed
+slaves, without a restart.
+The error-page-manager needs ``shared-reference-list`` and fails to
+instantiate without it: upgrade the master partition first.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
+
+The master partition runs before the error-page-manager has published
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The master partition no longer fails while the error-page-manager or
+kedifa has not published its information yet, as on a new cluster or right
+after the upgrade which adds the error-page-manager. The slaves are
+published without the missing values, and get them on a later run.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
+
+``error-page-upload-url`` is published only through the CDN
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The master partition requests the "Error Page Manager Frontend" slave only
+once the error-page-manager has published its URL, so the slave is no
+longer rejected with ``slave url '' invalid``. A slave gets
+``error-page-upload-url`` only once it is reachable through the CDN;
+before, it got the direct IPv6 address of the error-page-manager until the
+frontend slave converged.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
+
+The cluster monitor includes the error-page-manager
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The feed list of the master partition monitor (``monitor-setup-url``) now
+has an entry for the error-page-manager partition, next to kedifa and the
+frontend nodes. Before, the promises of the error-page-manager were not
+visible in the cluster monitor. An existing cluster gets the entry on the
+first run of the master partition after the upgrade.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
+
+Published frontend node values keep the number of the frontend node
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The ``frontend-node-N-*`` values of the master partition and the
+``check-backend-haproxy-statistic-url-frontend-node-N`` promise now
+carry the number N of the frontend node ``caddy-frontend-N``. Before,
+N was the position among the frontend nodes which are not destroyed.
+On a cluster with destroyed frontend nodes, the published keys and the
+promise names change at the upgrade. Destroying a frontend node does
+not rename the values and the promise of the other frontend nodes.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
+
+A change of the frontend nodes no longer republishes every slave
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+Upgrading a frontend node, adding or removing one, or a failed or restored
+frontend request does not change the connection parameters of any slave, so
+the master partition republishes no slave. The values which follow the
+frontend nodes are served by the master partition at each slave's
+``shared-information-url``, under ``shared-information/`` of the master
+introspection URL, each protected by its own user and password.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
 
 The generated domain drops the dots of the slave reference
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -27,9 +215,10 @@ The generated domain drops the dots of the slave reference
 A slave without ``custom_domain`` gets a domain made from its reference.
 The dots of the reference are now dropped too, like ``-`` and ``_``: the
 reference ``my.site`` gives ``mysite.<domain>``, not ``my.site.<domain>``.
+(`!2205 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2205>`__)
 
 No support request while a new slave waits for its key download URL
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 **[operator]**
 
 A new slave does not open a support request in the SlapOS Master while
@@ -41,7 +230,7 @@ slave.
 (`!2237 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2237>`__)
 
 A frontend node can be detached from its cluster
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 **[operator]**
 
 ``-frontend-i-detach`` makes frontend node ``i`` keep serving the configuration
@@ -51,6 +240,19 @@ serving what was being served before it. A detached node reports an error to
 the SlapOS Master on every run, until it is re-attached. See `Detaching a
 frontend node` in the README for the procedure and its limitations.
 (`!2255 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2255>`__, `!2282 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2282>`__)
+
+A failed frontend request keeps the published values of the frontend
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+When the SlapOS Master answers the request of a frontend node with an
+error, the master partition no longer blanks the ``frontend-node-i-*``
+values of that node nor republishes every slave: it publishes the values
+of the last successful request. The promise
+``check-request-caddy-frontend-i`` of the master partition fails until a
+request of the node succeeds again. The request of a destroyed node still
+fails silently.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
 
 1.0.519 (2026-10-23)
 --------------------

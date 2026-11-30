@@ -785,6 +785,8 @@ Instantiating Rapid.CDN results with a cluster in various partitions:
  * kedifa (contains kedifa server)
  * frontend-node-N which contains the running processes to serve sites - this partition can be replicated by ``-frontend-quantity`` parameter
 
+``frontend-node-N`` is the partition requested as ``caddy-frontend-N``, the ``N`` used by ``-frontend-N-state`` and the other ``-frontend-N-*`` parameters. The master partition publishes its ``frontend-node-N-*`` values under the same ``N``. A destroyed frontend node publishes nothing and leaves a gap in the numbering.
+
 It means sites are served in ``frontend-node-N`` partition, and this partition is structured as:
 
  * Haproxy serving the browser [client-facing-haproxy]
@@ -801,6 +803,16 @@ In case of slaves using cache (``enable_cache = True``) the request will travel 
   client-facing-haproxy --> ats --> backend-facing-haproxy --> backend
 
 Usage of Haproxy as a relay to the backend allows much better control of the backend, removes the hassle of checking the backend from frontend Haproxy and allows future developments like client SSL certificates to the backend or even health checks.
+
+Network exposure
+----------------
+
+``LISTENING_SOCKET_PLAN`` in ``tests/test.py`` lists every socket of the
+cluster with its address family and its client, and the test
+``test_listening_socket`` checks it. A service listens on IPv6 only for
+a client outside the computer. Use this list to write the firewall
+rules. The ports are parameters of the instance, with defaults in the
+input schemas.
 
 Instance Node
 -------------
@@ -917,6 +929,8 @@ Client ``Accept-Encoding``       Forwarded to origin
 ``identity``                     ``identity``   (no recognised token)
 ``weirdcoding``                  ``weirdcoding`` (no recognised token)
 ``*``                            ``*``          (no recognised token)
+``gzip;q=0``                     ``gzip;q=0``   (parameters present)
+``br;q=1.0, gzip;q=0.5``         ``br;q=1.0, gzip;q=0.5`` (parameters present)
 (header absent)                  (header absent)
 ================================ ===================================
 
@@ -929,7 +943,7 @@ Two deviations are deliberate and match real implementations:
 
 2. **Dropping unrecognised tokens that appear alongside a recognised one** (``gzip, weirdcoding, deflate`` → ``gzip, deflate``). This is a forward-compatibility hazard: when a new encoding emerges (br in 2015, zstd in 2020), normalize-AE will demote clients that advertise it alongside known codings until the haproxy ACL chain is extended to recognise the new token.
 
-q-values are silently stripped. Per §12.5.3, ``gzip;q=0`` means "I refuse gzip" -- rewriting it to ``gzip, deflate`` flips a refusal into an acceptance. No mainstream browser emits q=0, so this is a paper risk; bespoke clients (curl scripts, embedded devices) should not rely on this CDN to honour it.
+A header carrying any parameter (``;``, e.g. q-values) or sent as several ``Accept-Encoding`` fields is forwarded verbatim: rewriting it could turn a refusal such as ``gzip;q=0``, ``identity;q=0`` or ``*;q=0`` into an acceptance. Mainstream browsers send neither, so their requests still collapse into the canonical set.
 
 Enforced Accept-Encoding compression
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

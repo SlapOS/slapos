@@ -46,6 +46,7 @@ import ssl
 import time
 import tempfile
 import ipaddress
+import psutil
 import re
 from slapos.recipe.librecipe import generateHashFromFiles
 import xml.etree.ElementTree as ET
@@ -143,6 +144,31 @@ def startRawBackend(ip, port, handler):
 # has to be not partition one
 SOURCE_IP = '127.0.0.1'
 SOURCE_IPV6 = '::1'
+
+# Every socket of a cluster, with its client. A socket listens on IPv6 only
+# for a client outside the computer. "CDN" is the shared frontend requested
+# for the endpoint: only the operator knows its addresses, and restricts the
+# port to them in the firewall.
+LISTENING_SOCKET_PLAN = (
+  # service                            protocol address client
+  ('frontend-haproxy',                  'tcp', 'ipv4', 'browsers, through NAT'),
+  ('frontend-haproxy',                  'tcp', 'ipv6', 'browsers'),
+  ('frontend-haproxy',                  'udp', 'ipv4', 'browsers, through NAT, HTTP/3'),
+  ('frontend-haproxy',                  'udp', 'ipv6', 'browsers, HTTP/3'),
+  ('backend-haproxy',                   'tcp', 'ipv4', 'frontend-haproxy and trafficserver'),
+  ('backend-haproxy',                   'tcp', 'ipv6', 'CDN, statistic'),
+  ('trafficserver',                     'tcp', 'ipv4', 'frontend-haproxy'),
+  ('slave-introspection-nginx',         'tcp', 'ipv6', 'CDN'),
+  ('trafficserver-introspection-nginx', 'tcp', 'ipv6', 'CDN'),
+  ('expose-csr',                        'tcp', 'ipv6', 'master, operator'),
+  ('kedifa',                            'tcp', 'ipv6', 'frontend nodes, users uploading keys'),
+  ('caucased',                          'tcp', 'ipv6', 'frontend nodes, master, operator'),
+  ('caucased-backend-client',           'tcp', 'ipv6', 'frontend nodes, backends'),
+  ('master-introspection-server',       'tcp', 'ipv6', 'CDN'),
+  ('sqlite-web-slave-introspection',    'tcp', 'ipv4', 'master-introspection-server'),
+  ('error-page-manager',                'tcp', 'ipv6', 'frontend nodes, CDN'),
+  ('monitor-httpd',                     'tcp', 'ipv6', 'CDN'),
+)
 
 # IP on which test run, in order to mimic HTTP[s] access
 TEST_IP = os.environ['SLAPOS_TEST_IPV4']
@@ -570,10 +596,40 @@ class TestDataMixin(object):
         checked_list.append(promise)
     self.assertNotEqual([], checked_list)
 
+  # The configuration of a busy frontend node fails its check for a moment
+  # while a slave change propagates.
+  TOLERANT_CONFIGURATION_PROMISE_TUPLE = (
+    'frontend-frontend-haproxy-configuration-promise',
+    'backend-haproxy-configuration',
+    'slave-introspection-configuration',
+  )
+
+  def test_frontend_configuration_promise_tolerant(self):
+    frontend_path_list = [
+      os.path.dirname(os.path.dirname(q)) for q in glob.glob(os.path.join(
+        self.instance_path, '*', 'etc', 'frontend-haproxy.cfg'))]
+    self.assertNotEqual([], frontend_path_list)
+    for frontend_path in frontend_path_list:
+      for promise in self.TOLERANT_CONFIGURATION_PROMISE_TUPLE:
+        promise_path = os.path.join(
+          frontend_path, 'etc', 'plugin', '%s.py' % (promise,))
+        parameter_dict = getPromisePluginParameterDict(promise_path)
+        self.assertEqual(
+          {'frequency': '5', 'result_count': '5', 'failure_amount': '5'},
+          {
+            key: parameter_dict.get(key)
+            for key in ('frequency', 'result_count', 'failure_amount')},
+          promise_path)
+
   def test00supervisor_state(self):
     # test00 name chosen to be run just after setup
-    # give a chance for etc/run scripts to finish
-    time.sleep(1)
+    # the etc/run graceful scripts wait for the reload they request
+    for _ in range(60):
+      if not any(
+          q['statename'] == 'RUNNING' and q['name'].endswith('-graceful')
+          for q in self.callSupervisorMethod('getAllProcessInfo')):
+        break
+      time.sleep(1)
 
     hash_file_list = [os.path.join(
         self.computer_partition_root_path, 'software_release/buildout.cfg')]
@@ -646,6 +702,51 @@ class TestDataMixin(object):
             option_dict[option_match.group('key')] = \
               option_match.group('value').strip()
     return option_dict
+
+  def test_listening_socket(self):
+    def scope(ip):
+      address = ipaddress.ip_address(ip)
+      if address.is_loopback:
+        return 'loopback'
+      if address.is_unspecified:
+        return 'any-ipv%s' % (address.version,)
+      return 'ipv%s' % (address.version,)
+
+    listening_set = set()
+    for process_info in self.callSupervisorMethod('getAllProcessInfo'):
+      if not process_info['pid'] or process_info['group'] == 'watchdog':
+        continue
+      name = re.sub(r'(-[0-9a-f]{32})?-on-watch$', '', process_info['name'])
+      try:
+        process = psutil.Process(process_info['pid'])
+        process_list = [process] + process.children(recursive=True)
+      except psutil.NoSuchProcess:
+        continue
+      for process in process_list:
+        try:
+          connection_list = process.net_connections(kind='inet')
+        except psutil.NoSuchProcess:
+          continue
+        except psutil.AccessDenied as access_denied:
+          # an exiting process denies access to its file descriptors
+          try:
+            process.wait(timeout=10)
+          except psutil.TimeoutExpired:
+            raise access_denied
+          continue
+        for connection in connection_list:
+          if connection.type == socket.SOCK_STREAM:
+            if connection.status != psutil.CONN_LISTEN:
+              continue
+            protocol = 'tcp'
+          elif connection.raddr:
+            continue
+          else:
+            protocol = 'udp'
+          listening_set.add((name, protocol, scope(connection.laddr.ip)))
+    self.assertNotEqual(set(), listening_set)
+    self.assertEqual(set(), listening_set - {
+      entry[:3] for entry in LISTENING_SOCKET_PLAN})
 
   def test_error_page_manager_request_sla(self):
     # Without an SLA the master allocates error-page-manager to a random
@@ -1045,9 +1146,6 @@ class HttpFrontendTestCase(SlapOSInstanceTestCase):
         time.sleep(2)
       # assert that in the worst case last run was correct
       assert return_code == 0, output
-      # give haproxy a moment to refresh its config, as sending signal does not
-      # block until haproxy is refreshed
-      time.sleep(2)
 
   @classmethod
   def runCDNInstanceNode(cls):
@@ -1238,9 +1336,7 @@ class HttpFrontendTestCase(SlapOSInstanceTestCase):
         headers.add_header(header, value)
     return headers
 
-  def assertLogAccessUrlWithPop(self, parameter_dict):
-    log_access_url = parameter_dict.pop('log-access-url')
-
+  def assertLogAccessUrl(self, log_access_url):
     self.assertTrue(len(log_access_url) >= 1)
     # check only the first one, as second frontend will be stopped
     log_access = log_access_url[0]
@@ -1303,6 +1399,44 @@ class HttpFrontendTestCase(SlapOSInstanceTestCase):
     )
 
     return generate_auth_url, upload_url
+
+  def getSharedInformation(self, shared_information_url):
+    result = mimikra.get(shared_information_url, verify=False)
+    self.assertEqual(http.client.OK, result.status_code)
+    return result.json()
+
+  def assertSharedInformationWithPop(
+    self, parameter_dict, replication_number=1, frontend_node_count=1):
+    shared_information_url = parameter_dict.pop('shared-information-url')
+    self.assertRegex(
+      shared_information_url,
+      r'^https://[^:/]+:[^@/]+@.*/shared-information/[^/]+\.json$')
+    shared_information = self.getSharedInformation(shared_information_url)
+    frontend_node_information = shared_information.pop(
+      'frontend-node-information')
+    self.assertEqual(
+      ['frontend-node-%s' % (q + 1,) for q in range(frontend_node_count)],
+      sorted(frontend_node_information))
+    node_information_dict = frontend_node_information['frontend-node-1']
+    self.assertIn("node-id", node_information_dict)
+    self.assertIn("version-hash-history", node_information_dict)
+    self.node_information_dict = node_information_dict
+    log_access_url = shared_information.pop('log-access-url')
+    self.assertEqual(replication_number, len(log_access_url))
+    if replication_number:
+      self.assertLogAccessUrl(log_access_url)
+    self.assertEqual(
+      {'replication_number': replication_number}, shared_information)
+    return shared_information_url
+
+  def getPublishSlaveSectionDict(self):
+    parser = configparser.RawConfigParser(strict=False)
+    parser.read(os.path.join(
+      self.getMasterPartitionPath(),
+      'instance-publish-slave-information.cfg'))
+    return {
+      section: dict(parser.items(section))
+      for section in parser.sections() if section.startswith('publish-')}
 
   def assertNodeInformationWithPop(self, parameter_dict):
     key = 'frontend-node-1-node-information-json'
@@ -1444,8 +1578,7 @@ class HttpFrontendTestCase(SlapOSInstanceTestCase):
         'rejected-slave-dict',
         'warning-slave-dict',
         'warning-list',
-        'request-error-list',
-        'log-access-url']:
+        'request-error-list']:
         value = json.loads(value)
       parsed_parameter_dict[key] = value
     return parsed_parameter_dict
@@ -1820,7 +1953,7 @@ class SlaveHttpFrontendTestCase(HttpFrontendTestCase):
     if expected_parameter_dict is None:
       expected_parameter_dict = {}
     parameter_dict = self.parseSlaveParameterDict(reference)
-    self.assertLogAccessUrlWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict)
     self.current_generate_auth, self.current_upload_url = \
         self.assertKedifaKeysWithPop(parameter_dict, '')
     # Redirect slaves never proxy a backend, so the master does not advertise a
@@ -1829,12 +1962,10 @@ class SlaveHttpFrontendTestCase(HttpFrontendTestCase):
       self.assertKeyWithPop('error-page-upload-url', parameter_dict)
     else:
       self.assertNotIn('error-page-upload-url', parameter_dict)
-    self.assertNodeInformationWithPop(parameter_dict)
     if hostname is None:
       hostname = reference.replace('_', '').replace('-', '').replace('.', '').lower()
     expected_parameter_dict.update(**{
       'domain': '%s.example.com' % (hostname,),
-      'replication_number': '1',
       'url': 'http://%s.example.com' % (hostname, ),
       'site_url': 'http://%s.example.com' % (hostname, ),
       'secure_access': 'https://%s.example.com' % (hostname, ),
@@ -1938,6 +2069,66 @@ class TestMasterRequest(HttpFrontendTestCase, TestDataMixin):
         'rejected-slave-dict': {}},
       parameter_dict
     )
+
+  def runPromise(self, partition_path, promise, check_anomaly=False):
+    command = [
+      os.path.join(
+        self.getMasterPartitionPath(), 'software_release', 'bin',
+        'monitor.runpromise'),
+      '--partition-folder', partition_path,
+      '--run-only', promise + '.py',
+      '--force',
+    ]
+    if check_anomaly:
+      command.append('--check-anomaly')
+    return subprocess.run(
+      command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+      universal_newlines=True)
+
+  def test_frontend_configuration_promise_anomaly_after_5_failures(self):
+    frontend_path, = [
+      os.path.dirname(os.path.dirname(q)) for q in glob.glob(os.path.join(
+        self.instance_path, '*', 'etc', 'frontend-haproxy.cfg'))]
+    promise = 'backend-haproxy-configuration'
+    promise_path = os.path.join(
+      frontend_path, 'etc', 'plugin', promise + '.py')
+    parameter_dict = getPromisePluginParameterDict(promise_path)
+    with open(promise_path) as fh:
+      import_list = [
+        q for q in fh.read().splitlines() if q.startswith(('from ', 'import '))]
+    # a copy of the frontend partition promise, with a failing command, keeps
+    # the frontend partition promise history out of the test
+    partition_path = tempfile.mkdtemp()
+    self.addCleanup(shutil.rmtree, partition_path)
+    os.makedirs(os.path.join(partition_path, 'etc', 'plugin'))
+    with open(os.path.join(
+        partition_path, 'etc', 'plugin', promise + '.py'), 'w') as fh:
+      fh.write('\n'.join(import_list + [
+        'extra_config_dict = %r' % (dict(parameter_dict, command='false'),)]))
+
+    for check in range(1, 5):
+      result = self.runPromise(partition_path, promise, check_anomaly=True)
+      self.assertEqual(0, result.returncode, (check, result.stdout))
+    result = self.runPromise(partition_path, promise, check_anomaly=True)
+    self.assertEqual(1, result.returncode, result.stdout)
+
+  def test_logrotate_setup_promise(self):
+    master_path = self.getMasterPartitionPath()
+    promise = 'promise-logrotate-setup'
+    validate = os.path.join(master_path, 'etc', 'run', 'logrotate-setup-validate')
+    self.assertTrue(os.path.exists(
+      os.path.join(master_path, 'etc', 'plugin', promise + '.py')))
+    self.assertEqual(0, self.runPromise(master_path, promise).returncode)
+
+    broken_entry = os.path.join(
+      master_path, 'etc', 'logrotate.d', 'broken-entry')
+    with open(broken_entry, 'w') as fh:
+      fh.write('/nonexistent.log {\n  unknown-directive\n}\n')
+    self.addCleanup(subprocess.check_call, [validate])
+    self.addCleanup(os.unlink, broken_entry)
+    subprocess.check_call([validate])
+    result = self.runPromise(master_path, promise)
+    self.assertEqual(1, result.returncode, result.stdout)
 
 
 class TestMasterAIKCDisabledAIBCCDisabledRequest(
@@ -2524,6 +2715,7 @@ class TestSlave(SlaveHttpFrontendTestCase, TestDataMixin, AtsMixin):
     MASTER_IP = self.master_ipv6
     KEDIFA_IP = self.kedifa_ipv6
     CADDY_IP = self.caddy_frontend1_ipv6
+    ERROR_PAGE_MANAGER_IP = self.error_page_manager_ipv6
     self.monitor_configuration_list = [
       {
         'htmlUrl': 'https://[%s]:8401/public/feed' % (MASTER_IP,),
@@ -2542,6 +2734,15 @@ class TestSlave(SlaveHttpFrontendTestCase, TestDataMixin, AtsMixin):
         'url': 'https://[%s]:8402/share/private/' % (KEDIFA_IP,),
         'version': 'RSS',
         'xmlUrl': 'https://[%s]:8402/public/feed' % (KEDIFA_IP,),
+      },
+      {
+        'htmlUrl': 'https://[%s]:8403/public/feed' % (ERROR_PAGE_MANAGER_IP,),
+        'text': 'error-page-manager',
+        'title': 'error-page-manager',
+        'type': 'rss',
+        'url': 'https://[%s]:8403/share/private/' % (ERROR_PAGE_MANAGER_IP,),
+        'version': 'RSS',
+        'xmlUrl': 'https://[%s]:8403/public/feed' % (ERROR_PAGE_MANAGER_IP,),
       },
       {
         'htmlUrl': 'https://[%s]:8411/public/feed' % (CADDY_IP,),
@@ -2587,8 +2788,22 @@ class TestSlave(SlaveHttpFrontendTestCase, TestDataMixin, AtsMixin):
     outline_list = body[0].findall('outline')
 
     self.assertEqual(
-      self.monitor_configuration_list,
-      [q.attrib for q in outline_list]
+      sorted(self.monitor_configuration_list, key=lambda q: q['xmlUrl']),
+      sorted([q.attrib for q in outline_list], key=lambda q: q['xmlUrl'])
+    )
+
+    node_feed_list = []
+    for monitor_conf in glob.glob(
+        os.path.join(self.instance_path, '*', 'etc', 'monitor.conf')):
+      config = configparser.RawConfigParser()
+      config.read(monitor_conf)
+      node_feed_list.append((
+        config.get('monitor', 'title'),
+        config.get('monitor', 'base-url') + '/public/feed'))
+    self.assertEqual(4, len(node_feed_list))
+    self.assertEqual(
+      sorted(node_feed_list),
+      sorted((q.attrib['title'], q.attrib['xmlUrl']) for q in outline_list)
     )
 
     expected_status_code_list = []
@@ -2760,9 +2975,21 @@ class TestSlave(SlaveHttpFrontendTestCase, TestDataMixin, AtsMixin):
         self.slap._force_slapos_node_instance_all = \
           slap_force_slapos_node_instance_all
 
-    self.addCleanup(
-      writeNodeInformation, current_node_information,
-      node_information_file_path)
+    slave_connection_parameter_dict_dict = \
+      self.slave_connection_parameter_dict_dict
+    publish_slave_section_dict = self.getPublishSlaveSectionDict()
+    shared_information_url = self.assertSharedInformationWithPop(
+      self.parseSlaveParameterDict('empty'))
+
+    def restoreNodeInformation():
+      writeNodeInformation(
+        current_node_information, node_information_file_path)
+      self.assertEqual(
+        {'frontend-node-1': current_node_information},
+        self.getSharedInformation(
+          shared_information_url)['frontend-node-information'])
+
+    self.addCleanup(restoreNodeInformation)
 
     # simulate that upgrade happened
     writeNodeInformation(
@@ -2771,13 +2998,107 @@ class TestSlave(SlaveHttpFrontendTestCase, TestDataMixin, AtsMixin):
     parameter_dict = self.parseConnectionParameterDict()
     expected_node_information = {
       'node-id': current_node_information['node-id'],
-      'version-hash-history': current_node_information['version-hash-history']
+      'version-hash-history': dict(
+        current_node_information['version-hash-history'],
+        testhash='testurl')
     }
-    expected_node_information['version-hash-history']['testhash'] = 'testurl'
     self.assertEqual(
       json.loads(parameter_dict['frontend-node-1-node-information-json']),
       expected_node_information
     )
+
+    self.updateSlaveConnectionParameterDictDict()
+    self.assertEqual(
+      slave_connection_parameter_dict_dict,
+      self.slave_connection_parameter_dict_dict)
+    self.assertEqual(
+      publish_slave_section_dict, self.getPublishSlaveSectionDict())
+    self.assertEqual(
+      {'frontend-node-1': expected_node_information},
+      self.getSharedInformation(
+        shared_information_url)['frontend-node-information'])
+
+  def test_shared_information_url_protected(self):
+    shared_information_url = furl.furl(self.assertSharedInformationWithPop(
+      self.parseSlaveParameterDict('empty')))
+    self.assertEqual(
+      shared_information_url.username + '.json',
+      shared_information_url.path.segments[-1])
+    other_url = furl.furl(self.assertSharedInformationWithPop(
+      self.parseSlaveParameterDict('Url')))
+    self.assertNotEqual(
+      shared_information_url.password, other_url.password)
+    for url in [
+      shared_information_url.copy().remove(username=True, password=True),
+      shared_information_url.copy().set(password='wrong'),
+      shared_information_url.copy().set(
+        username=other_url.username, password=other_url.password),
+    ]:
+      self.assertEqual(
+        http.client.UNAUTHORIZED,
+        mimikra.get(url.tostr(), verify=False).status_code,
+        url)
+    base_url = shared_information_url.copy().set(
+      path=shared_information_url.path.segments[:-1] + [''])
+    for url in [
+      base_url,
+      base_url.copy().set(username=None, password=None),
+      base_url.copy().add(path='.digest'),
+      base_url.copy().add(path='unknown.json'),
+    ]:
+      self.assertEqual(
+        http.client.NOT_FOUND,
+        mimikra.get(url.tostr(), verify=False).status_code,
+        url)
+
+  def test_shared_information_url_isolation(self):
+    url_dict = {
+      reference: furl.furl(
+        self.slave_connection_parameter_dict_dict[reference][
+          'shared-information-url'])
+      for reference in ['empty', 'Url']}
+    self.assertNotEqual(
+      url_dict['empty'].password, url_dict['Url'].password)
+    for reference, other_reference in [('empty', 'Url'), ('Url', 'empty')]:
+      url = url_dict[reference]
+      other_url = url_dict[other_reference]
+      self.assertEqual(
+        http.client.UNAUTHORIZED,
+        mimikra.get(
+          url.copy().set(
+            username=other_url.username, password=other_url.password).tostr(),
+          verify=False).status_code,
+        reference)
+      # the SlapOS proxy prefixes the slave reference with an underscore
+      slave_reference = '_' + reference
+      for log_access in self.getSharedInformation(url.tostr())[
+          'log-access-url']:
+        log_access_url = furl.furl(log_access.split(': ', 1)[1])
+        self.assertEqual(
+          (slave_reference.lower(), [slave_reference, '']),
+          (log_access_url.username, log_access_url.path.segments),
+          reference)
+
+  def test_shared_information_url_stable(self):
+    def getSharedInformationUrlDict():
+      self.updateSlaveConnectionParameterDictDict()
+      return {
+        reference: connection_parameter_dict.get('shared-information-url')
+        for reference, connection_parameter_dict
+        in self.slave_connection_parameter_dict_dict.items()}
+    shared_information_url_dict = getSharedInformationUrlDict()
+    self.assertIsNotNone(shared_information_url_dict['empty'])
+
+    slap_force_slapos_node_instance_all = \
+      self.slap._force_slapos_node_instance_all
+    self.slap._force_slapos_node_instance_all = True
+    try:
+      self.waitForInstance()
+    finally:
+      self.slap._force_slapos_node_instance_all = \
+        slap_force_slapos_node_instance_all
+    self.assertEqual(
+      shared_information_url_dict, getSharedInformationUrlDict())
 
   def test_monitor_conf(self):
     monitor_conf_list = glob.glob(
@@ -6940,6 +7261,46 @@ class TestSlave(SlaveHttpFrontendTestCase, TestDataMixin, AtsMixin):
       result.headers['Location']
     )
 
+  def test_normalize_accept_encoding_verbatim_with_parameters(self):
+    parameter_dict = self.assertSlaveBase('normalize-accept-encoding')
+
+    for client_ae in (
+        'gzip;q=0',
+        'gzip, deflate, br;q=0',
+        'gzip, identity;q=0',
+        'gzip, *;q=0',
+        'br;q=1.0, gzip;q=0.5',
+    ):
+      result = fakeHTTPSResult(
+        parameter_dict['domain'],
+        'test-path/deep/.././deeper',
+        headers={'Accept-Encoding': client_ae},
+      )
+      self.assertEqualResultJson(result, 'Path', '/test-path/deeper')
+      self.assertRequestHeaders(
+        result.json()['Incoming Headers'], parameter_dict['domain'])
+      self.assertEqual(
+        client_ae,
+        result.json()['Incoming Headers']['accept-encoding'])
+
+  def test_normalize_accept_encoding_verbatim_with_split_header(self):
+    parameter_dict = self.assertSlaveBase('normalize-accept-encoding')
+
+    headers = http.client.HTTPMessage()
+    headers.add_header('Accept-Encoding', 'gzip;q=0')
+    headers.add_header('Accept-Encoding', 'br')
+    result = fakeHTTPSResult(
+      parameter_dict['domain'],
+      'test-path/deep/.././deeper',
+      headers=headers,
+    )
+    self.assertEqualResultJson(result, 'Path', '/test-path/deeper')
+    self.assertRequestHeaders(
+      result.json()['Incoming Headers'], parameter_dict['domain'])
+    self.assertEqual(
+      ['gzip;q=0', 'br'],
+      result.json()['Incoming Headers']['accept-encoding'])
+
   def test_no_normalize_accept_encoding(self):
     # Opt-out: `normalize-accept-encoding: false` forwards the client's
     # AE verbatim. See README "Accept-Encoding normalization".
@@ -7674,36 +8035,32 @@ class TestReplicateSlave(
     return bool(prefixlen and int(prefixlen[0]) < 127)
 
   def test(self):
+    connection_parameter_dict = self.slave_connection_parameter_dict_dict[
+      'replicate']
+    parameter_dict = self.parseSlaveParameterDict('replicate')
+    shared_information_url = self.assertSharedInformationWithPop(
+      parameter_dict)
+    publish_slave_section_dict = self.getPublishSlaveSectionDict()
+
     self.requestSecondFrontend()
 
     self.updateSlaveConnectionParameterDictDict()
     # the real assertions follow...
+    self.assertEqual(
+      connection_parameter_dict,
+      self.slave_connection_parameter_dict_dict['replicate'])
+    self.assertEqual(
+      publish_slave_section_dict, self.getPublishSlaveSectionDict())
     parameter_dict = self.parseSlaveParameterDict('replicate')
-    self.assertLogAccessUrlWithPop(parameter_dict)
+    self.assertEqual(
+      shared_information_url,
+      self.assertSharedInformationWithPop(
+        parameter_dict, replication_number=2, frontend_node_count=2))
     self.assertKedifaKeysWithPop(parameter_dict)
     self.assertKeyWithPop('error-page-upload-url', parameter_dict)
-    key_list = [
-      'frontend-node-1-node-information-json',
-      'frontend-node-2-node-information-json'
-    ]
-    node_information_json_dict = {}
-    for k in list(parameter_dict.keys()):
-      if k.startswith('frontend-node') and k.endswith(
-        'node-information-json'):
-        node_information_json_dict[k] = parameter_dict.pop(k)
-    self.assertEqual(
-      key_list,
-      list(node_information_json_dict.keys())
-    )
-
-    node_information_dict = json.loads(node_information_json_dict[key_list[0]])
-    self.assertIn("node-id", node_information_dict)
-    self.assertIn("version-hash-history", node_information_dict)
-    self.node_information_dict = node_information_dict
     self.assertEqual(
       {
         'domain': 'replicate.example.com',
-        'replication_number': '2',
         'url': 'http://replicate.example.com',
         'site_url': 'http://replicate.example.com',
         'secure_access': 'https://replicate.example.com',
@@ -7730,6 +8087,31 @@ class TestReplicateSlave(
             self.instance_path, '*', 'etc', 'frontend-haproxy.d',
             '._replicate.htpasswd')))
     )
+
+  def test_remove_frontend(self):
+    if self.instance_parameter_dict.get('-frontend-quantity') != 2:
+      self.requestSecondFrontend()
+    self.updateSlaveConnectionParameterDictDict()
+    connection_parameter_dict = self.slave_connection_parameter_dict_dict[
+      'replicate']
+    publish_slave_section_dict = self.getPublishSlaveSectionDict()
+
+    self.instance_parameter_dict['-frontend-2-state'] = 'destroyed'
+    self.updateDefaultInstanceParameterDict(self.instance_parameter_dict)
+    self.requestDefaultInstance()
+    self.slap.waitForInstance(self.instance_max_retry)
+
+    self.updateSlaveConnectionParameterDictDict()
+    self.assertEqual(
+      connection_parameter_dict,
+      self.slave_connection_parameter_dict_dict['replicate'])
+    self.assertEqual(
+      publish_slave_section_dict, self.getPublishSlaveSectionDict())
+    self.assertEqual(
+      connection_parameter_dict['shared-information-url'],
+      self.assertSharedInformationWithPop(
+        self.parseSlaveParameterDict('replicate'),
+        replication_number=1, frontend_node_count=1))
 
 
 class TestReplicateSlaveOtherDestroyed(
@@ -7758,7 +8140,18 @@ class TestReplicateSlaveOtherDestroyed(
     }
 
   def test_extra_slave_instance_list_not_present_destroyed_request(self):
+    connection_parameter_dict = self.slave_connection_parameter_dict_dict[
+      'empty']
+    publish_slave_section_dict = self.getPublishSlaveSectionDict()
+
     self.requestSecondFrontend(final_state='destroyed')
+
+    self.updateSlaveConnectionParameterDictDict()
+    self.assertEqual(
+      connection_parameter_dict,
+      self.slave_connection_parameter_dict_dict['empty'])
+    self.assertEqual(
+      publish_slave_section_dict, self.getPublishSlaveSectionDict())
 
     buildout_file = os.path.join(
       self.getMasterPartitionPath(), 'instance-master.cfg')
@@ -7772,6 +8165,141 @@ class TestReplicateSlaveOtherDestroyed(
         buildout_file_content, flags=re.M) is not None
     self.assertTrue(node_1_present)
     self.assertFalse(node_2_present)
+
+
+class TestFrontendNodeNumberingFirstDestroyed(
+  SlaveHttpFrontendTestCase, ReplicateSlaveMixin):
+  instance_parameter_dict = {
+      'domain': 'example.com',
+      'port': HTTPS_PORT,
+      'plain_http_port': HTTP_PORT,
+      'kedifa_port': KEDIFA_PORT,
+      'caucase_port': CAUCASE_PORT,
+    }
+
+  @classmethod
+  def getInstanceParameterDict(cls):
+    return {
+      '_': json.dumps(cls.instance_parameter_dict)
+    }
+
+  @classmethod
+  def getSlaveParameterDictDict(cls):
+    return {
+      'empty': {
+        'url': cls.backend_url,
+      }
+    }
+
+  def getFrontendNodeKeyList(self):
+    return sorted(
+      k for k in self.requestDefaultInstance().getConnectionParameterDict()
+      if k.startswith('frontend-node-'))
+
+  def getPluginList(self):
+    return sorted(
+      os.path.basename(q) for q in glob.glob(os.path.join(
+        self.getMasterPartitionPath(), 'etc', 'plugin',
+        'check-backend-haproxy-statistic-url-frontend-node-*.py')))
+
+  def test(self):
+    self.requestSecondFrontend()
+    connection_parameter_dict = \
+      self.requestDefaultInstance().getConnectionParameterDict()
+    node_2_statistic_url = connection_parameter_dict[
+      'frontend-node-2-backend-haproxy-statistic-url']
+
+    self.instance_parameter_dict.update({
+      '-frontend-1-state': 'destroyed',
+      '-frontend-2-state': 'started',
+    })
+    self.updateDefaultInstanceParameterDict(self.instance_parameter_dict)
+    self.requestDefaultInstance()
+    self.slap.waitForInstance(self.instance_max_retry)
+
+    self.assertEqual(
+      [
+        'frontend-node-2-backend-haproxy-statistic-url',
+        'frontend-node-2-node-information-json',
+        'frontend-node-2-trafficserver-introspection-url',
+      ],
+      self.getFrontendNodeKeyList()
+    )
+    self.assertEqual(
+      node_2_statistic_url,
+      self.requestDefaultInstance().getConnectionParameterDict()[
+        'frontend-node-2-backend-haproxy-statistic-url']
+    )
+    self.assertEqual(
+      ['check-backend-haproxy-statistic-url-frontend-node-2.py'],
+      self.getPluginList()
+    )
+
+
+class TestFrontendNodeNumberingMiddleDestroyed(
+  TestFrontendNodeNumberingFirstDestroyed):
+  instance_parameter_dict = {
+      'domain': 'example.com',
+      'port': HTTPS_PORT,
+      'plain_http_port': HTTP_PORT,
+      'kedifa_port': KEDIFA_PORT,
+      'caucase_port': CAUCASE_PORT,
+    }
+
+  def requestFrontendList(self, state_list):
+    self.instance_parameter_dict['-frontend-quantity'] = len(state_list)
+    for i, state in enumerate(state_list, 1):
+      self.instance_parameter_dict['-frontend-%i-state' % (i,)] = state
+      if i > 1:
+        self.instance_parameter_dict['-sla-%i-computer_guid' % (i,)] = \
+          self.slap._computer_id
+    self.updateDefaultInstanceParameterDict(self.instance_parameter_dict)
+    self.requestDefaultInstance()
+    self.requestSlaves()
+    # the frontend nodes share their ports, so only the started one passes
+    # its promises
+    for _ in range(3):
+      try:
+        self.slap.waitForInstance(self.instance_max_retry)
+      except SlapOSNodeInstanceError:
+        if not self.frontends1And2HaveDifferentIPv6():
+          raise
+
+  def test(self):
+    self.requestFrontendList(['stopped', 'stopped', 'started'])
+    connection_parameter_dict = \
+      self.requestDefaultInstance().getConnectionParameterDict()
+    self.assertIn(
+      'frontend-node-2-backend-haproxy-statistic-url',
+      connection_parameter_dict)
+    node_3_statistic_url = connection_parameter_dict[
+      'frontend-node-3-backend-haproxy-statistic-url']
+
+    self.requestFrontendList(['started', 'destroyed', 'stopped'])
+
+    self.assertEqual(
+      [
+        'frontend-node-1-backend-haproxy-statistic-url',
+        'frontend-node-1-node-information-json',
+        'frontend-node-1-trafficserver-introspection-url',
+        'frontend-node-3-backend-haproxy-statistic-url',
+        'frontend-node-3-node-information-json',
+        'frontend-node-3-trafficserver-introspection-url',
+      ],
+      self.getFrontendNodeKeyList()
+    )
+    self.assertEqual(
+      node_3_statistic_url,
+      self.requestDefaultInstance().getConnectionParameterDict()[
+        'frontend-node-3-backend-haproxy-statistic-url']
+    )
+    self.assertEqual(
+      [
+        'check-backend-haproxy-statistic-url-frontend-node-1.py',
+        'check-backend-haproxy-statistic-url-frontend-node-3.py',
+      ],
+      self.getPluginList()
+    )
 
 
 class TestDetachedFrontendNode(SlaveHttpFrontendTestCase):
@@ -8859,6 +9387,118 @@ class TestSlaveSlapOSMasterCertificateCompatibilityUpdate(
     self.assertEqualResultJson(result, 'Path', '/test-path')
 
 
+class TestKedifaUpdaterReload(SlaveHttpFrontendTestCase):
+  @classmethod
+  def getInstanceParameterDict(cls):
+    return {
+      '_': json.dumps({
+        'domain': 'example.com',
+        'port': HTTPS_PORT,
+        'plain_http_port': HTTP_PORT,
+        'kedifa_port': KEDIFA_PORT,
+        'caucase_port': CAUCASE_PORT,
+      })
+    }
+
+  @classmethod
+  def getSlaveParameterDictDict(cls):
+    return {'reload': {'url': cls.backend_url}}
+
+  def test_new_certificate_served_when_updater_returns(self):
+    parameter_dict = self.assertSlaveBase('reload')
+    kedifa_updater, = glob.glob(os.path.join(
+      self.instance_path, '*', 'etc', 'service', 'kedifa-updater*'))
+    auth = mimikra.get(
+      self.current_generate_auth,
+      verify=self.kedifa_caucase_ca_certificate_file)
+    self.assertEqual(http.client.CREATED, auth.status_code)
+    for _ in range(5):
+      _, key_pem, _, certificate_pem = createSelfSignedCertificate(
+        [parameter_dict['domain']])
+      upload = mimikra.put(
+        self.current_upload_url + auth.text,
+        data=certificate_pem + key_pem,
+        verify=self.kedifa_caucase_ca_certificate_file)
+      self.assertEqual(http.client.CREATED, upload.status_code)
+      return_code, output = subprocess_status_output(
+        [kedifa_updater, '--once'])
+      self.assertEqual(0, return_code, output)
+      self.assertEqual(
+        certificate_pem,
+        fakeHTTPSResult(parameter_dict['domain'], 'test-path').certificate)
+
+
+class TestFrontendReloadHttp3(SlaveHttpFrontendTestCase):
+  @classmethod
+  def getInstanceParameterDict(cls):
+    return {
+      '_': json.dumps({
+        'domain': 'example.com',
+        'port': HTTPS_PORT,
+        'plain_http_port': HTTP_PORT,
+        'kedifa_port': KEDIFA_PORT,
+        'caucase_port': CAUCASE_PORT,
+        'enable-http3': True,
+        'http3-port': HTTPS_PORT,
+      })
+    }
+
+  @classmethod
+  def getSlaveParameterDictDict(cls):
+    return {'reload-http3': {'url': cls.backend_url}}
+
+  def reloadFrontendHaproxy(self):
+    master_socket, = glob.glob(os.path.join(
+      self.instance_path, '*', 'var', 'run', 'frontend-haproxy-master.sock'))
+    # the socket path can exceed the 107 characters of sun_path
+    directory_fd = os.open(os.path.dirname(master_socket), os.O_PATH)
+    try:
+      with socket.socket(socket.AF_UNIX) as master:
+        master.connect('/proc/self/fd/%s/%s' % (
+          directory_fd, os.path.basename(master_socket)))
+        master.sendall(b'reload\n')
+        master.shutdown(socket.SHUT_WR)
+        response = b''.join(iter(lambda: master.recv(4096), b''))
+    finally:
+      os.close(directory_fd)
+    self.assertTrue(response.startswith(b'Success=1'), response)
+
+  def test_no_request_hangs_during_reload(self):
+    parameter_dict = self.assertSlaveBase('reload-http3')
+    url = 'https://%s:%s/test-path' % (parameter_dict['domain'], HTTPS_PORT)
+    stop = threading.Event()
+    hung_list = []
+    request_count = [0]
+
+    def request_loop():
+      while not stop.is_set():
+        request_count[0] += 1
+        try:
+          mimikra.request(
+            'GET', url, headers=fakeSetupHeaders(None), verify=False,
+            source_ip=SOURCE_IP, resolve_all={HTTPS_PORT: TEST_IP},
+            http3_only=True, timeout=10)
+        except CurlException as e:
+          # 28: operation timeout
+          if e.command_returncode == 28:
+            hung_list.append(e.command_error)
+
+    thread_list = [
+      threading.Thread(target=request_loop) for _ in range(10)]
+    for thread in thread_list:
+      thread.start()
+    try:
+      for _ in range(30):
+        time.sleep(1)
+        self.reloadFrontendHaproxy()
+    finally:
+      stop.set()
+      for thread in thread_list:
+        thread.join()
+    self.assertGreater(request_count[0], 300)
+    self.assertEqual([], hung_list)
+
+
 class TestSlaveCiphers(SlaveHttpFrontendTestCase, TestDataMixin):
   @classmethod
   def getInstanceParameterDict(cls):
@@ -9236,7 +9876,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
 
   def test_url(self):
     parameter_dict = self.parseSlaveParameterDict('URL')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': [
@@ -9247,7 +9887,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
 
   def test_https_url(self):
     parameter_dict = self.parseSlaveParameterDict('HTTPS-URL')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': [
@@ -9259,7 +9899,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
   def test_ssl_proxy_verify_ssl_proxy_ca_crt_damaged(self):
     parameter_dict = self.parseSlaveParameterDict(
       'SSL-PROXY-VERIFY_SSL_PROXY_CA_CRT_DAMAGED')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {'request-error-list': ["ssl_proxy_ca_crt is invalid"]},
       parameter_dict
@@ -9268,7 +9908,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
   def test_ssl_proxy_verify_ssl_proxy_ca_crt_empty(self):
     parameter_dict = self.parseSlaveParameterDict(
       'SSL-PROXY-VERIFY_SSL_PROXY_CA_CRT_EMPTY')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {'request-error-list': ["ssl_proxy_ca_crt is invalid"]},
       parameter_dict
@@ -9277,7 +9917,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
   def test_health_check_failover_ssl_proxy_ca_crt_damaged(self):
     parameter_dict = self.parseSlaveParameterDict(
       'health-check-failover-SSL-PROXY-VERIFY_SSL_PROXY_CA_CRT_DAMAGED')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': [
@@ -9289,7 +9929,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
   def test_health_check_failover_ssl_proxy_ca_crt_empty(self):
     parameter_dict = self.parseSlaveParameterDict(
       'health-check-failover-SSL-PROXY-VERIFY_SSL_PROXY_CA_CRT_EMPTY')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': [
@@ -9313,7 +9953,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
 
   def test_custom_domain_unsafe(self):
     parameter_dict = self.parseSlaveParameterDict('CUSTOM_DOMAIN-UNSAFE')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': [
@@ -9325,7 +9965,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
 
   def test_server_alias_unsafe(self):
     parameter_dict = self.parseSlaveParameterDict('SERVER-ALIAS-UNSAFE')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': [
@@ -9337,7 +9977,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
 
   def test_bad_ciphers(self):
     parameter_dict = self.parseSlaveParameterDict('BAD-CIPHERS')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': [
@@ -9351,7 +9991,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
   def test_virtualhostroot_http_port_unsafe(self):
     parameter_dict = self.parseSlaveParameterDict(
       'VIRTUALHOSTROOT-HTTP-PORT-UNSAFE')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': [
@@ -9364,7 +10004,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
   def test_virtualhostroot_https_port_unsafe(self):
     parameter_dict = self.parseSlaveParameterDict(
       'VIRTUALHOSTROOT-HTTPS-PORT-UNSAFE')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': [
@@ -9376,13 +10016,11 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
 
   def default_path_unsafe(self):
     parameter_dict = self.parseSlaveParameterDict('DEFAULT-PATH-UNSAFE')
-    self.assertLogAccessUrlWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict)
     self.assertKedifaKeysWithPop(parameter_dict, 'master-')
-    self.assertNodeInformationWithPop(parameter_dict)
     self.assertEqual(
       {
         'domain': 'defaultpathunsafe.example.com',
-        'replication_number': '1',
         'url': 'http://defaultpathunsafe.example.com',
         'site_url': 'http://defaultpathunsafe.example.com',
         'secure_access': 'https://defaultpathunsafe.example.com',
@@ -9414,7 +10052,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
 
   def test_site_2(self):
     parameter_dict = self.parseSlaveParameterDict('SITE_2')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': ["custom_domain 'duplicate.example.com' clashes"]
@@ -9424,7 +10062,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
 
   def test_site_3(self):
     parameter_dict = self.parseSlaveParameterDict('SITE_3')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': ["server-alias 'duplicate.example.com' clashes"]
@@ -9434,7 +10072,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
 
   def test_site_4(self):
     parameter_dict = self.parseSlaveParameterDict('SITE_4')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': ["custom_domain 'duplicate.example.com' clashes"]
@@ -9444,7 +10082,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
 
   def test_ssl_ca_crt_only(self):
     parameter_dict = self.parseSlaveParameterDict('SSL_CA_CRT_ONLY')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       parameter_dict,
       {
@@ -9458,7 +10096,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
 
   def test_ssl_key_ssl_crt_unsafe(self):
     parameter_dict = self.parseSlaveParameterDict('SSL_KEY-SSL_CRT-UNSAFE')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': ["slave ssl_key and ssl_crt does not match"],
@@ -9471,7 +10109,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
 
   def test_bad_backend(self):
     parameter_dict = self.parseSlaveParameterDict('BAD-BACKEND')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': [
@@ -9483,7 +10121,7 @@ class TestSlaveRejectReportUnsafeDamaged(SlaveHttpFrontendTestCase):
 
   def test_empty_backend(self):
     parameter_dict = self.parseSlaveParameterDict('EMPTY-BACKEND')
-    self.assertNodeInformationWithPop(parameter_dict)
+    self.assertSharedInformationWithPop(parameter_dict, replication_number=0)
     self.assertEqual(
       {
         'request-error-list': [
@@ -10597,6 +11235,258 @@ class TestSlaveManagement(SlaveHttpFrontendTestCase, TestDataMixin, AtsMixin):
     self.assertIn('Uninstalling _deleted-', slapgrid_log)
     self.assertNotIn('Updating _deleted-', slapgrid_log)
 
+class TestFrontendRequestFailure(SlaveHttpFrontendTestCase):
+  instance_parameter_dict = {
+    'domain': 'example.com',
+    'port': HTTPS_PORT,
+    'plain_http_port': HTTP_PORT,
+    'kedifa_port': KEDIFA_PORT,
+    'caucase_port': CAUCASE_PORT,
+    '-frontend-quantity': 2,
+    '-frontend-2-state': 'destroyed',
+  }
+
+  @classmethod
+  def getInstanceParameterDict(cls):
+    return {'_': json.dumps(cls.instance_parameter_dict)}
+
+  @classmethod
+  def getSlaveParameterDictDict(cls):
+    return {'request-failure': {'url': cls.backend_url}}
+
+  def setUp(self):
+    super().setUp()
+    self.master_parameter_dict = dict(self.instance_parameter_dict)
+
+  def getMasterLog(self):
+    log_file = os.path.join(
+      self.getMasterPartitionPath(), '.slapgrid', 'log', 'instance.log')
+    with open(log_file) as fh:
+      return fh.read()
+
+  def cleanMasterLog(self):
+    log_file = os.path.join(
+      self.getMasterPartitionPath(), '.slapgrid', 'log', 'instance.log')
+    os.rename(log_file, log_file + self.id())
+
+  def setFrontendRequestFailing(self, failing):
+    # slapproxy fails a request only when it allocates a partition, so detach
+    # caddy-frontend-1 from its requester and pin its request to an unknown
+    # computer
+    import contextlib
+    import sqlite3
+    from slapos.proxy.db_version import DB_VERSION
+    master_reference = self.default_partition_reference
+    detached_reference = 'detached-' + master_reference
+    with contextlib.closing(sqlite3.connect(self.slap._proxy_database)) as db:
+      db.execute(
+        "UPDATE partition%s SET requested_by=? "
+        "WHERE partition_reference='caddy-frontend-1' AND requested_by=?" % (
+          DB_VERSION,),
+        (detached_reference, master_reference) if failing else (
+          master_reference, detached_reference))
+      db.commit()
+    self.master_parameter_dict = dict(self.instance_parameter_dict)
+    if failing:
+      self.master_parameter_dict['-sla-1-computer_guid'] = 'unknown-computer'
+    self.requestMaster()
+
+  def requestMaster(self):
+    return self.slap.request(
+      software_release=self.getSoftwareURL(),
+      software_type=self.getInstanceSoftwareType(),
+      partition_reference=self.default_partition_reference,
+      partition_parameter_kw={'_': json.dumps(self.master_parameter_dict)},
+    )
+
+  def getFrontendNodeDict(self):
+    return {
+      k: v for k, v in
+      self.requestMaster().getConnectionParameterDict().items()
+      if k.startswith('frontend-node-1-')}
+
+  def getSlaveConnectionParameterDict(self):
+    self.updateSlaveConnectionParameterDictDict()
+    return self.slave_connection_parameter_dict_dict['request-failure']
+
+  def getSlaveFrontendNodeInformation(self):
+    return self.getSharedInformation(
+      self.getSlaveConnectionParameterDict()['shared-information-url'])[
+        'frontend-node-information']
+
+  def test_unpublished_url_is_not_ready(self):
+    signer, = glob.glob(os.path.join(
+      self.slap.software_directory, '*', 'bin', 'smart-caucase-signer'))
+    master_path = self.getMasterPartitionPath()
+    ca_crt = os.path.join(master_path, 'srv', 'aikc', 'cas-ca-certificate.pem')
+    key = os.path.join(master_path, 'srv', 'aikc', 'key.pem')
+    done_file = os.path.join(tempfile.mkdtemp(), 'done')
+    self.addCleanup(shutil.rmtree, os.path.dirname(done_file))
+    for name, ca_url, csr_url, csr_url_certificate in [
+        ('CA URL', '', 'https://csr', 'certificate'),
+        ('CSR URL', 'https://ca', '', 'certificate'),
+        ('CSR URL certificate', 'https://ca', 'https://csr', '')]:
+      self.assertEqual(
+        (1, ('Not ready: %s not published yet, %s not done\n' % (
+          name, done_file)).encode()),
+        subprocess_status_output([
+          signer, ca_url, ca_crt, done_file, key, csr_url,
+          csr_url_certificate]))
+    self.assertFalse(os.path.exists(done_file))
+
+  def test_destroyed_frontend_has_no_request_promise(self):
+    self.assertEqual(
+      [],
+      glob.glob(os.path.join(
+        self.getMasterPartitionPath(), 'etc', 'plugin',
+        'check-request-caddy-frontend-2.py')))
+
+  def test_failed_request_keeps_frontend_node_values(self):
+    frontend_node_dict = self.getFrontendNodeDict()
+    self.assertTrue(all(frontend_node_dict.values()), frontend_node_dict)
+    slave_parameter_dict = self.getSlaveConnectionParameterDict()
+    slave_frontend_node_information = self.getSlaveFrontendNodeInformation()
+    self.assertEqual(['frontend-node-1'], list(slave_frontend_node_information))
+    failure_file = os.path.join(
+      self.getMasterPartitionPath(), 'var',
+      'request-caddy-frontend-1-failure.txt')
+
+    self.addCleanup(self.slap.waitForInstance, self.instance_max_retry)
+    self.addCleanup(self.setFrontendRequestFailing, False)
+    self.cleanMasterLog()
+    self.setFrontendRequestFailing(True)
+    with self.assertRaises(SlapOSNodeInstanceError) as cm:
+      self.slap.waitForInstance()
+    self.assertIn('check-request-caddy-frontend-1.py', str(cm.exception))
+    with open(failure_file) as fh:
+      self.assertIn("Request for 'caddy-frontend-1' failed", fh.read())
+    master_log = self.getMasterLog()
+    self.assertIn("Request for 'caddy-frontend-1'", master_log)
+    self.assertNotIn('Installing publish-_request-failure', master_log)
+    self.assertEqual(frontend_node_dict, self.getFrontendNodeDict())
+    self.assertEqual(
+      slave_parameter_dict, self.getSlaveConnectionParameterDict())
+    self.assertEqual(
+      slave_frontend_node_information, self.getSlaveFrontendNodeInformation())
+
+    self.cleanMasterLog()
+    self.setFrontendRequestFailing(False)
+    self.slap.waitForInstance(self.instance_max_retry)
+    self.assertFalse(os.path.exists(failure_file))
+    master_log = self.getMasterLog()
+    self.assertNotIn('Installing publish-_request-failure', master_log)
+    self.assertIn('Updating publish-_request-failure', master_log)
+    self.assertEqual(frontend_node_dict, self.getFrontendNodeDict())
+    self.assertEqual(
+      slave_parameter_dict, self.getSlaveConnectionParameterDict())
+    self.assertEqual(
+      slave_frontend_node_information, self.getSlaveFrontendNodeInformation())
+
+  def test_request_recovery(self):
+    frontend_node_dict = self.getFrontendNodeDict()
+    master_path = self.getMasterPartitionPath()
+    last_connection_file = os.path.join(
+      master_path, 'var', 'request-caddy-frontend-1-last-connection.json')
+    stale_url = 'https://stale.example.com/'
+
+    self.addCleanup(self.slap.waitForInstance, self.instance_max_retry)
+    self.addCleanup(self.setFrontendRequestFailing, False)
+    self.setFrontendRequestFailing(True)
+    # the kept values differ from the answer of the next successful request
+    with open(last_connection_file) as fh:
+      last_connection_dict = json.load(fh)
+    last_connection_dict['backend-haproxy-statistic-url'] = stale_url
+    with open(last_connection_file, 'w') as fh:
+      json.dump(last_connection_dict, fh)
+    with self.assertRaises(SlapOSNodeInstanceError):
+      self.slap.waitForInstance()
+    self.assertEqual(
+      stale_url,
+      self.getFrontendNodeDict()[
+        'frontend-node-1-backend-haproxy-statistic-url'])
+
+    self.setFrontendRequestFailing(False)
+    self.slap.waitForInstance(self.instance_max_retry)
+    self.assertEqual(frontend_node_dict, self.getFrontendNodeDict())
+    with open(os.path.join(
+        master_path, '.slapgrid', 'promise', 'result',
+        'check-request-caddy-frontend-1.status.json')) as fh:
+      self.assertFalse(json.load(fh)['result']['failed'])
+
+
+class TestErrorPageManagerNotPublished(SlaveHttpFrontendTestCase):
+  instance_parameter_dict = {
+    'domain': 'example.com',
+    'port': HTTPS_PORT,
+    'plain_http_port': HTTP_PORT,
+    'kedifa_port': KEDIFA_PORT,
+    'caucase_port': CAUCASE_PORT,
+    # slapproxy cannot allocate it, so it never publishes
+    '-sla-error-page-manager-computer_guid': 'unknown-computer',
+  }
+
+  @classmethod
+  def getInstanceParameterDict(cls):
+    return {'_': json.dumps(cls.instance_parameter_dict)}
+
+  @classmethod
+  def getSlaveParameterDictDict(cls):
+    return {'not-published': {'url': cls.backend_url}}
+
+  @classmethod
+  def getPartitionId(cls, instance_name):
+    if instance_name == 'error-page-manager':
+      return None
+    return super().getPartitionId(instance_name)
+
+  @classmethod
+  def getPartitionIPv6(cls, partition_id):
+    if partition_id is None:
+      return None
+    return super().getPartitionIPv6(partition_id)
+
+  def requestMaster(self, parameter_dict):
+    return self.slap.request(
+      software_release=self.getSoftwareURL(),
+      software_type=self.getInstanceSoftwareType(),
+      partition_reference=self.default_partition_reference,
+      partition_parameter_kw={'_': json.dumps(parameter_dict)},
+    )
+
+  def test(self):
+    last_connection_file = os.path.join(
+      self.getMasterPartitionPath(), 'var',
+      'request-error-page-manager-frontend-last-connection.json')
+    parameter_dict = self.parseSlaveParameterDict('not-published')
+    self.assertNotIn('error-page-upload-url', parameter_dict)
+    self.assertIn('shared-information-url', parameter_dict)
+    self.assertFalse(os.path.exists(last_connection_file))
+
+    published_parameter_dict = dict(self.instance_parameter_dict)
+    published_parameter_dict.pop('-sla-error-page-manager-computer_guid')
+    self.addCleanup(self.requestMaster, self.instance_parameter_dict)
+    self.requestMaster(published_parameter_dict)
+    # the master partition reads the values the error-page-manager publishes
+    # only on its next run
+    force_slapos_node_instance_all = self.slap._force_slapos_node_instance_all
+    self.slap._force_slapos_node_instance_all = True
+    try:
+      for _ in range(3):
+        self.slap.waitForInstance(self.instance_max_retry)
+    finally:
+      self.slap._force_slapos_node_instance_all = \
+        force_slapos_node_instance_all
+    self.updateSlaveConnectionParameterDictDict()
+    parameter_dict = self.parseSlaveParameterDict('not-published')
+    with open(last_connection_file) as fh:
+      secure_access = json.load(fh)['secure_access']
+    self.assertTrue(secure_access)
+    self.assertTrue(
+      parameter_dict['error-page-upload-url'].startswith(
+        str(furl.furl(secure_access).set(path='')).rstrip('/') + '/shared/'),
+      parameter_dict['error-page-upload-url'])
+
+
 class TestSlaveManagementDomainReuse(
     SlaveHttpFrontendTestCase, TestDataMixin, AtsMixin):
   mock_dns = None
@@ -11653,6 +12543,50 @@ class TestErrorPageSlaveOverride(SlaveHttpFrontendTestCase):
     parameter_dict = self.parseSlaveParameterDict('ov-redirect')
     self.assertNotIn('error-page-upload-url', parameter_dict)
 
+  def test_error_page_manager_request_has_only_references(self):
+    parser = configparser.RawConfigParser(strict=False)
+    parser.read(os.path.join(
+      self.getMasterPartitionPath(), 'instance-master.cfg'))
+    request_dict = dict(parser.items('request-error-page-manager'))
+    self.assertNotIn('config-shared-list', request_dict)
+    reference_list = request_dict['config-shared-reference-list']
+    for reference in [
+        'ov-plain', 'ov-reset', 'ov-slow', 'ov-failover', 'ov-cached']:
+      self.assertIn("'_%s'" % reference, reference_list)
+    self.assertNotIn('ov-redirect', reference_list)
+    self.assertNotIn('url', reference_list)
+
+  def getMasterConfiguration(self):
+    with open(os.path.join(
+        self.getMasterPartitionPath(), 'instance-master.cfg')) as fh:
+      return fh.read()
+
+  def getErrorPageManagerRequestSection(self):
+    match = re.search(
+      r'(?ms)^\[request-error-page-manager\]\n.*?(?=^\[)',
+      self.getMasterConfiguration())
+    self.assertIsNotNone(match)
+    return match.group(0)
+
+  def test_slave_change_keeps_error_page_manager(self):
+    master_configuration = self.getMasterConfiguration()
+    request_section = self.getErrorPageManagerRequestSection()
+    pid = getErrorPageManagerPid(self)
+    reference = 'ov-plain'
+    parameter_dict = self.getSlaveParameterDictDict()[reference]
+
+    def requestSlave(partition_parameter_kw):
+      self.requestSlaveInstance(
+        partition_reference=reference,
+        partition_parameter_kw=partition_parameter_kw)
+      self.slap.waitForInstance(self.instance_max_retry)
+    self.addCleanup(requestSlave, parameter_dict)
+    requestSlave(dict(parameter_dict, **{'request-timeout': 5}))
+
+    self.assertNotEqual(master_configuration, self.getMasterConfiguration())
+    self.assertEqual(request_section, self.getErrorPageManagerRequestSection())
+    self.assertEqual(pid, getErrorPageManagerPid(self))
+
   # Shared-instance backends are named after the slave_reference, which the
   # SlapOS proxy prefixes with an underscore (e.g. request key ov-plain ->
   # backend _ov-plain-http), so error files live under shared/_ov-plain/.
@@ -11719,10 +12653,7 @@ class TestErrorPageManager(SlapOSInstanceTestCase):
       '_': json.dumps({
         'monitor-password': 'test-monitor-password',
         'monitor-httpd-port': cls._EPM_MONITOR_PORT,
-        'shared-list': [
-          {'slave_reference': cls.TEST_SLAVE_REF},
-          {'slave_reference': cls.TEST_SLAVE_REF_2},
-        ],
+        'shared-reference-list': [cls.TEST_SLAVE_REF, cls.TEST_SLAVE_REF_2],
       }),
     }
 
@@ -12597,16 +13528,18 @@ class TestErrorPageManager(SlapOSInstanceTestCase):
       tls.close()
 
 
+def getErrorPageManagerPid(cls):
+  with cls.slap.instance_supervisor_rpc as supervisor:
+    pid_list = [
+      q['pid'] for q in supervisor.getAllProcessInfo()
+      if q['name'].startswith('error-page-manager')]
+  assert len(pid_list) == 1, pid_list
+  return pid_list[0]
+
+
 class TestErrorPageManagerNewSlave(SlapOSInstanceTestCase):
-  """Regression test: EPM detects a shared ref added after initial startup.
-
-  Bug: SHARED_TOKEN_MAP is built once at process start.  When buildout adds a
-  new shared ref and rewrites the config JSON, the running EPM never restarts,
-  so the new ref's token is absent from the map and every request returns 401.
-
-  Fix: hash-existing-files on the EPM wrapper includes the config JSON, which
-  causes slapos.cookbook:wrapper to restart the EPM whenever the JSON changes.
-  """
+  """A slave added while the EPM runs gets a working token, without a restart
+  of the EPM."""
 
   __partition_reference__ = 'EPMNS'
 
@@ -12625,7 +13558,7 @@ class TestErrorPageManagerNewSlave(SlapOSInstanceTestCase):
       '_': json.dumps({
         'monitor-password': 'test-monitor-password',
         'monitor-httpd-port': cls._EPM_MONITOR_PORT,
-        'shared-list': [{'slave_reference': cls.SLAVE_A_REF}],
+        'shared-reference-list': [cls.SLAVE_A_REF],
       }),
     }
 
@@ -12655,16 +13588,12 @@ class TestErrorPageManagerNewSlave(SlapOSInstanceTestCase):
         raise TimeoutError('EPM (new-slave test) did not start within 120 s')
       time.sleep(2)
 
-    # Add slave-B: simulates adding a slave after the EPM is already running.
-    # This triggers the bug we're testing (SLAVE_TOKEN_MAP not refreshed).
+    cls._pid_before = getErrorPageManagerPid(cls)
     cls._instance_parameter_dict = {
       '_': json.dumps({
         'monitor-password': 'test-monitor-password',
         'monitor-httpd-port': cls._EPM_MONITOR_PORT,
-        'shared-list': [
-          {'slave_reference': cls.SLAVE_A_REF},
-          {'slave_reference': cls.SLAVE_B_REF},
-        ],
+        'shared-reference-list': [cls.SLAVE_A_REF, cls.SLAVE_B_REF],
       }),
     }
     cls.requestDefaultInstance()
@@ -12691,19 +13620,17 @@ class TestErrorPageManagerNewSlave(SlapOSInstanceTestCase):
   def _delete(self, url):
     return mimikra.delete(url, verify=self._EPM_CERT_FILE)
 
-  def test_new_slave_token_accepted(self):
-    """Slave-B added after EPM startup can upload error pages (204, not 401).
+  def test_epm_not_restarted(self):
+    self.assertEqual(self._pid_before, getErrorPageManagerPid(self))
 
-    Regression: without the fix, SHARED_TOKEN_MAP is not refreshed after the
-    config JSON changes, so slave-B's token is unknown and returns 401.
-    """
+  def test_new_slave_token_accepted(self):
     self.assertIn(self.SLAVE_B_REF, self.slave_info,
                   'slave-B should appear in shared-error-page-information')
     upload_url = self.slave_info[self.SLAVE_B_REF]['upload-url'] + '503'
     result = self._put(upload_url, '<html><body>test</body></html>')
     self.assertEqual(result.status_code, 204,
                      'slave-B upload should return 204; got %s '
-                     '(401 = bug not fixed: EPM did not restart after config change)'
+                     '(401: the EPM did not reload the slave list)'
                      % result.status_code)
     # Cleanup
     self._delete(self.slave_info[self.SLAVE_B_REF]['upload-url'] + '503')
@@ -12733,8 +13660,8 @@ class TestErrorPageManagerRemovedSlave(SlapOSInstanceTestCase):
   """A shared instance's override is dropped once the slave leaves the list.
 
   The shared list is retention-resolved by the master, so a ref that is gone
-  from it is destroyed for good; on the config change the EPM restarts and
-  prunes the override at startup.
+  from it is destroyed for good; the running EPM reloads the list and prunes
+  the override, without a restart.
   """
 
   __partition_reference__ = 'EPMRS'
@@ -12754,10 +13681,7 @@ class TestErrorPageManagerRemovedSlave(SlapOSInstanceTestCase):
       '_': json.dumps({
         'monitor-password': 'test-monitor-password',
         'monitor-httpd-port': cls._EPM_MONITOR_PORT,
-        'shared-list': [
-          {'slave_reference': cls.KEEP_REF},
-          {'slave_reference': cls.REMOVED_REF},
-        ],
+        'shared-reference-list': [cls.KEEP_REF, cls.REMOVED_REF],
       }),
     }
 
@@ -12800,13 +13724,12 @@ class TestErrorPageManagerRemovedSlave(SlapOSInstanceTestCase):
     if cls._removed_path not in manifest:
       raise RuntimeError('override was not published before removal')
 
-    # Drop the slave from the shared list; the EPM restarts on the config
-    # change and prunes it at startup.
+    cls._pid_before = getErrorPageManagerPid(cls)
     cls._instance_parameter_dict = {
       '_': json.dumps({
         'monitor-password': 'test-monitor-password',
         'monitor-httpd-port': cls._EPM_MONITOR_PORT,
-        'shared-list': [{'slave_reference': cls.KEEP_REF}],
+        'shared-reference-list': [cls.KEEP_REF],
       }),
     }
     cls.requestDefaultInstance()
@@ -12821,6 +13744,9 @@ class TestErrorPageManagerRemovedSlave(SlapOSInstanceTestCase):
     if cls._EPM_CERT_FILE and os.path.exists(cls._EPM_CERT_FILE):
       os.unlink(cls._EPM_CERT_FILE)
     super().tearDownClass()
+
+  def test_epm_not_restarted(self):
+    self.assertEqual(self._pid_before, getErrorPageManagerPid(self))
 
   def test_removed_slave_override_is_pruned(self):
     manifest = json.loads(
@@ -12864,7 +13790,7 @@ class TestErrorPageManagerBuiltinChange(SlapOSInstanceTestCase):
       '_': json.dumps({
         'monitor-password': 'test-monitor-password',
         'monitor-httpd-port': cls._EPM_MONITOR_PORT,
-        'shared-list': [],
+        'shared-reference-list': [],
       }),
     }
 
@@ -12963,7 +13889,7 @@ class TestErrorPageManagerBuiltinChange(SlapOSInstanceTestCase):
       '_': json.dumps({
         'monitor-password': 'rotated-monitor-password',
         'monitor-httpd-port': self._EPM_MONITOR_PORT,
-        'shared-list': [],
+        'shared-reference-list': [],
       }),
     }
     self.requestDefaultInstance()

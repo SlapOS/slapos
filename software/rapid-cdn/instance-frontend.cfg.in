@@ -476,7 +476,9 @@ log-socket = ${frontend-haproxy-rsyslogd-config:log-socket}
 access-log = ${directory:log}/frontend-access.log
 error-log = ${directory:log}/frontend-error.log
 pid-file = ${directory:run}/httpd.pid
-frontend-graceful-command = ${frontend-haproxy-validate:output} && kill -USR2 $(cat ${:pid-file})
+master-socket-name = frontend-haproxy-master.sock
+master-socket = ${directory:run}/${:master-socket-name}
+frontend-graceful-command = ${frontend-haproxy-validate:output} && {{ software_parameter_dict['haproxy_master_reload'] }} ${:master-socket}
 master-certificate = ${frontend-directory:master-autocert-dir}/master.pem
 self-signed-fallback-certificate = ${self-signed-fallback-access:certificate}
 http-port = ${configuration:plain_http_port}
@@ -766,9 +768,13 @@ context =
 
 [promise-frontend-frontend-haproxy-configuration]
 <= monitor-promise-base
-promise = validate_frontend_configuration
+promise = check_command_execute
 name = frontend-frontend-haproxy-configuration-promise.py
-config-verification-script = ${promise-helper-last-configuration-state:output}
+config-command = ${promise-helper-last-configuration-state:output}
+config-frequency = 5
+{#- a configuration being regenerated fails transiently #}
+config-result_count = 5
+config-failure_amount = 5
 
 [promise-attachment-state-sense]
 recipe = slapos.recipe.template
@@ -868,7 +874,9 @@ error-pages-dir = ${directory:error-pages}
 
 [frontend-haproxy]
 recipe = slapos.cookbook:wrapper
-command-line = {{ FRONTEND_HAPROXY_EXECUTABLE }} -f ${frontend-haproxy-configuration:file}
+# the master CLI socket path is relative, as a socket path is limited to 97
+# characters and partition paths can be longer
+command-line = {{ software_parameter_dict['dash'] }}/bin/dash -c 'cd ${directory:run} && exec {{ FRONTEND_HAPROXY_EXECUTABLE }} -W -f ${frontend-haproxy-configuration:file} -S unix@${frontend-haproxy-configuration:master-socket-name}'
 wrapper-path = ${directory:service}/frontend-haproxy
 hash-existing-files = ${buildout:directory}/software_release/buildout.cfg
 
@@ -972,9 +980,13 @@ extra-context =
 
 [promise-backend-haproxy-configuration]
 <= monitor-promise-base
-promise = validate_frontend_configuration
+promise = check_command_execute
 name = backend-haproxy-configuration.py
-config-verification-script = ${promise-backend-haproxy-configuration-helper:output}
+config-command = ${promise-backend-haproxy-configuration-helper:output}
+config-frequency = 5
+{#- a configuration being regenerated fails transiently #}
+config-result_count = 5
+config-failure_amount = 5
 
 [promise-backend-haproxy-configuration-helper]
 < = jinja2-template-base
@@ -1107,7 +1119,6 @@ command =
   {{ software_parameter_dict['htpasswd'] }} -cib ${:htpasswd-path} "${monitor-instance-parameter:username}" "${monitor-htpasswd:passwd}"
 
 [trafficserver-introspection-parameters]
-local-ipv4 = {{ dumps(instance_parameter_dict['ipv4-random']) }}
 global-ipv6 = ${slap-configuration:ipv6-random}
 https-port = ${trafficserver-configuration:introspection-port}
 ip-access-certificate = ${trafficserver-configuration:introspection-certificate}
@@ -1246,9 +1257,13 @@ extra-context =
 
 [promise-slave-introspection-configuration]
 <= monitor-promise-base
-promise = validate_frontend_configuration
+promise = check_command_execute
 name = slave-introspection-configuration.py
-config-verification-script = ${promise-slave-introspection-configuration-helper:output}
+config-command = ${promise-slave-introspection-configuration-helper:output}
+config-frequency = 5
+{#- a configuration being regenerated fails transiently #}
+config-result_count = 5
+config-failure_amount = 5
 
 [promise-slave-introspection-configuration-helper]
 < = jinja2-template-base

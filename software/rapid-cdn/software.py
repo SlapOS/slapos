@@ -1,8 +1,11 @@
 import caucase.client
 import caucase.utils
+import json
 import os
+import socket
 import ssl
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -19,6 +22,69 @@ class Recipe(object):
 
   def update(self):
     return self.install()
+
+
+class FrontendRequest(object):
+  """slapos.cookbook:requestoptional.serialised, but a failed request keeps
+  the connection parameters of the last successful one instead of emptying
+  them. No request is made, and the last parameters are kept, while an option
+  of required-option-list is empty."""
+  request_class_name = 'RequestOptionalJSONEncoded'
+
+  def __init__(self, buildout, name, options):
+    # not a requirement of this egg: its console scripts do not need it, and
+    # buildout has it loaded already, as the section uses ${monitor-htpasswd}
+    from slapos.recipe import request
+    self.options = options
+    self.return_list = options.get('return', '').split()
+    self.connection_file = options['last-connection-file']
+    self.failure_file = options.get('failure-file')
+    if all(options[q] for q in options.get('required-option-list', '').split()):
+      self.request = getattr(request, self.request_class_name)(
+        buildout, name, options)
+      self.exception = self.request._raise_request_exception
+      keep_last = self.exception is not None
+    else:
+      self.request = None
+      self.exception = None
+      keep_last = True
+      for param in self.return_list:
+        options['connection-%s' % param] = ''
+    if keep_last:
+      try:
+        with open(self.connection_file) as f:
+          last_connection_dict = json.load(f)
+      except FileNotFoundError:
+        last_connection_dict = {}
+      for param in self.return_list:
+        if param in last_connection_dict:
+          options['connection-%s' % param] = last_connection_dict[param]
+
+  def install(self):
+    if self.request is None:
+      return []
+    self.request.install()
+    if self.exception is None:
+      with open(self.connection_file + '.tmp', 'w') as f:
+        json.dump({
+          param: self.options['connection-%s' % param]
+          for param in self.return_list}, f, sort_keys=True)
+      os.rename(self.connection_file + '.tmp', self.connection_file)
+      if self.failure_file and os.path.exists(self.failure_file):
+        os.unlink(self.failure_file)
+    elif self.failure_file:
+      with open(self.failure_file, 'w') as f:
+        f.write('Request for %r failed: %r\n' % (
+          self.options['name'], self.exception))
+    return []
+
+  update = install
+
+
+class FrontendSlaveRequest(FrontendRequest):
+  """FrontendRequest with the parameters sent as is, like
+  slapos.cookbook:requestoptional."""
+  request_class_name = 'RequestOptional'
 
 
 def validate_netloc(netloc):
@@ -105,6 +171,13 @@ def smart_sign():
     csr_url_certificate = sys.argv[1:]
   if _is_done(done_file):
     return
+  for name, value in (
+      ('CA URL', ca_url), ('CSR URL', csr_url),
+      ('CSR URL certificate', csr_url_certificate)):
+    if not value:
+      print('Not ready: %s not published yet, %s not done' % (
+        name, done_file))
+      sys.exit(1)
   exposed_csr = _get_exposed_csr(csr_url, csr_url_certificate)
   caucase_csr_list = _get_caucase_csr_list(ca_url, ca_crt, user_key)
   if _sign_csr(
@@ -112,6 +185,34 @@ def smart_sign():
     _mark_done(done_file)
   else:
     print('Failed to sign %s' % (csr_url,))
+
+
+def haproxy_master_reload():
+  master_socket, = sys.argv[1:]
+  os.chdir(os.path.dirname(master_socket))
+  deadline = time.time() + 600
+  while True:
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.connect(os.path.basename(master_socket))
+    client.sendall(b'reload\n')
+    # a refused reload leaves the session open until the client half-closes
+    client.shutdown(socket.SHUT_WR)
+    response = b''
+    while True:
+      chunk = client.recv(65536)
+      if not chunk:
+        break
+      response += chunk
+    client.close()
+    response = response.decode(errors='replace')
+    if response.splitlines()[:1] == ['Success=1']:
+      return
+    # refused while a starting worker initializes
+    if 'Another reload is still in progress.' not in response \
+        or time.time() > deadline:
+      print(response)
+      sys.exit(1)
+    time.sleep(1)
 
 
 def caucase_csr_sign_check():
@@ -244,10 +345,9 @@ def error_page_manager_main():
 
   READ_TOKEN = open(config['read_token_file']).read().strip()
   OPERATOR_TOKEN = open(config['operator_token_file']).read().strip()
-  SHARED_TOKEN_MAP = {
-    open(token_file).read().strip(): shared_reference
-    for shared_reference, token_file in config['shared_token_files']
-  }
+  SHARED_FILE = config['shared_file']
+  # replaced as a whole, so a request never sees a half-built map
+  _shared = {'token_map': {}, 'stat': None}
 
   SUPPORTED_CODES = _EPM_SUPPORTED_CODES
   SHARED_CODES = _EPM_SHARED_CODES
@@ -458,6 +558,32 @@ def error_page_manager_main():
       SHARED_CODES,
       os.path.join(ERROR_PAGES_DIR, 'shared', ref))
 
+  def _refresh_shared():
+    # Buildout rewrites SHARED_FILE when slaves are added or removed: reload
+    # the token map and drop the overrides of removed slaves.
+    st = os.stat(SHARED_FILE)
+    stat = (st.st_ino, st.st_mtime_ns, st.st_size)
+    if stat == _shared['stat']:
+      return set()
+    with _lock:
+      if stat == _shared['stat']:
+        return set()
+      with open(SHARED_FILE) as f:
+        shared = json.load(f)
+      token_map = {}
+      for ref, token_file in shared:
+        with open(token_file) as f:
+          token_map[f.read().strip()] = ref
+      pruned = _prune_removed_shared_overrides(
+        ERROR_PAGES_DIR, set(token_map.values()))
+      if pruned:
+        _manifest_state['dirty'] = True
+      _shared['token_map'] = token_map
+      _shared['stat'] = stat
+    if pruned:
+      logger.info('Removed slaves pruned: %s', ' '.join(sorted(pruned)))
+    return pruned
+
   # Served by the threaded WSGI server below: each request runs in its own
   # thread, so one stalled client cannot block the others.
   def _parse_path(path):
@@ -468,6 +594,7 @@ def error_page_manager_main():
     return section, token, rest
 
   def application(environ, start_response):
+    _refresh_shared()
     method = environ['REQUEST_METHOD']
     path = environ.get('PATH_INFO', '') or ''
     section, token, rest = _parse_path(path)
@@ -524,7 +651,7 @@ def error_page_manager_main():
         else:
           return send(404, 'Unknown code')
       elif section == 'shared':
-        ref = SHARED_TOKEN_MAP.get(token)
+        ref = _shared['token_map'].get(token)
         if ref is None:
           return send(401, 'Unauthorized')
         if not rest:
@@ -544,8 +671,8 @@ def error_page_manager_main():
         source_dir = os.path.join(ERROR_PAGES_DIR, 'operator')
         def _refresh(code):
           _publish_haproxy_file('cluster', code)
-      elif section == 'shared' and SHARED_TOKEN_MAP.get(token) is not None:
-        ref = SHARED_TOKEN_MAP[token]
+      elif section == 'shared' and _shared['token_map'].get(token) is not None:
+        ref = _shared['token_map'][token]
         valid_codes = SHARED_CODES
         source_dir = os.path.join(ERROR_PAGES_DIR, 'shared', ref)
         def _refresh(code):
@@ -622,7 +749,7 @@ def error_page_manager_main():
           _publish_haproxy_file('cluster', code)
         return send(204, '')
       elif section == 'shared':
-        ref = SHARED_TOKEN_MAP.get(token)
+        ref = _shared['token_map'].get(token)
         if ref is None:
           return send(401, 'Unauthorized')
         code = rest
@@ -660,7 +787,7 @@ def error_page_manager_main():
           _publish_haproxy_file('cluster', code)
         return send(204, '')
       elif section == 'shared':
-        ref = SHARED_TOKEN_MAP.get(token)
+        ref = _shared['token_map'].get(token)
         if ref is None:
           return send(401, 'Unauthorized')
         code = rest
@@ -681,15 +808,12 @@ def error_page_manager_main():
     else:
       return send(404, 'Not found')
 
+  pruned = _refresh_shared()
   with _lock:
     for code in SUPPORTED_CODES:
       _publish_haproxy_file('cluster', code)
-    # Drop overrides of slaves removed from the shared list, then re-publish
-    # the survivors that still have an override on disk; the rest are never
-    # materialised. Runs only at startup -- the wrapper restarts the manager on
-    # every shared-list change (config JSON is in its hash-existing-files).
-    pruned = _prune_removed_shared_overrides(
-      ERROR_PAGES_DIR, set(SHARED_TOKEN_MAP.values()))
+    # Re-publish the survivors that still have an override on disk; the rest
+    # are never materialised.
     shared_source_dir = os.path.join(ERROR_PAGES_DIR, 'shared')
     if os.path.isdir(shared_source_dir):
       for ref in os.listdir(shared_source_dir):
@@ -701,7 +825,8 @@ def error_page_manager_main():
       for f in fs if f.endswith('.http'))
   logger.info(
     'Initialized error pages: %d shared slaves, %d overrides published, '
-    '%d removed slaves pruned', len(SHARED_TOKEN_MAP), published, len(pruned))
+    '%d removed slaves pruned', len(_shared['token_map']), published,
+    len(pruned))
 
   ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
   ctx.load_cert_chain(CERTIFICATE, KEY)

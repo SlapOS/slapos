@@ -130,6 +130,7 @@ context =
 {%- set frontend_quantity = slapparameter_dict.pop('-frontend-quantity', '1') | int %}
 {%- set slave_list_name = 'extra_slave_instance_list' %}
 {%- set frontend_list = [] %}
+{%- set frontend_node_list = [] %}
 {%- set frontend_section_list = [] %}
 {%- set request_dict = {} %}
 {#- XXX Dirty hack, not possible to define default value before #}
@@ -185,6 +186,7 @@ context =
 {%-   set frontend_state = slapparameter_dict.pop(state_key, None) %}
 {%-   if frontend_state != 'destroyed' %}
 {%-     do frontend_list.append(frontend_name) %}
+{%-     do frontend_node_list.append((i, frontend_name)) %}
 {%-     do frontend_section_list.append(request_section_title) %}
 {%-   endif %}
 {%-   do part_list.append(request_section_title) %}
@@ -385,12 +387,12 @@ context =
 {%- endfor %}
 {%- do authorized_slave_list.sort(key=operator_module.itemgetter('slave_reference')) %}
 {#- Redirect slaves never proxy a backend, so they can never emit a 5xx to
-    override; keep them out of the error-page-manager shared-list so no unusable
+    override; keep them out of the error-page-manager list so no unusable
     upload URL is advertised for them. #}
-{%- set epm_shared_list = [] %}
+{%- set epm_shared_reference_list = [] %}
 {%- for authorized_slave in authorized_slave_list %}
 {%-   if authorized_slave.get('type') != 'redirect' %}
-{%-     do epm_shared_list.append(authorized_slave) %}
+{%-     do epm_shared_reference_list.append(authorized_slave['slave_reference']) %}
 {%-   endif %}
 {%- endfor %}
 
@@ -426,6 +428,9 @@ state = {{ state }}
 {%-   endif %}
 {#-   Do not send additional parameters for destroyed nodes #}
 {%-   if state != 'destroyed' %}
+recipe = software:frontend-request
+last-connection-file = ${directory:var}/{{ section }}-last-connection.json
+failure-file = ${directory:var}/{{ section }}-failure.txt
 config-slave-kedifa-information = ${request-kedifa:connection-slave-kedifa-information}
 config-kedifa-caucase-url = ${request-kedifa:connection-caucase-url}
 config-backend-client-caucase-url = {{ caucase_url }}
@@ -492,43 +497,54 @@ warning-list = {{ dumps(json_module.dumps(warning_list, sort_keys=True)) }}
 warning-slave-dict = {{ dumps(json_module.dumps(warning_slave_dict, sort_keys=True)) }}
 {%- endif %}
 {%- if not aikc_enabled or not aibcc_enabled %}
-{%- for index, frontend in enumerate(frontend_list) %}
+{%- for i, frontend in frontend_node_list %}
   {% set section_part = '${request-' + frontend %}
-frontend-node-{{ index + 1 }}-csr-certificate = {{ section_part }}:connection-csr-certificate}
+frontend-node-{{ i }}-csr-certificate = {{ section_part }}:connection-csr-certificate}
 {%- endfor %}
 {%- endif %}
 {%- if not aikc_enabled %}
 kedifa-csr-url = ${request-kedifa:connection-kedifa-csr-url}
 kedifa-csr-certificate = ${request-kedifa:connection-csr-certificate}
-{%- for index, frontend in enumerate(frontend_list) %}
+{%- for i, frontend in frontend_node_list %}
   {% set section_part = '${request-' + frontend %}
-frontend-node-{{ index + 1 }}-kedifa-csr-url = {{ section_part }}:connection-kedifa-csr-url}
+frontend-node-{{ i }}-kedifa-csr-url = {{ section_part }}:connection-kedifa-csr-url}
 {%- endfor %}
 {%- endif %}
-{%- for index, frontend in enumerate(frontend_list) %}
+{%- for i, frontend in frontend_node_list %}
   {% set section_part = '${request-' + frontend %}
-frontend-node-{{ index + 1 }}-backend-haproxy-statistic-url = {{ section_part }}:connection-backend-haproxy-statistic-url}
-frontend-node-{{ index + 1 }}-node-information-json = ${frontend-information:frontend-node-{{ index + 1 }}-node-information-json}
-frontend-node-{{ index + 1 }}-trafficserver-introspection-url = {{ section_part }}:connection-trafficserver-introspection-url}
+frontend-node-{{ i }}-backend-haproxy-statistic-url = {{ section_part }}:connection-backend-haproxy-statistic-url}
+frontend-node-{{ i }}-node-information-json = ${frontend-information:frontend-node-{{ i }}-node-information-json}
+frontend-node-{{ i }}-trafficserver-introspection-url = {{ section_part }}:connection-trafficserver-introspection-url}
 {%- endfor %}
 {%- if not aibcc_enabled %}
-{%- for index, frontend in enumerate(frontend_list) %}
+{%- for i, frontend in frontend_node_list %}
   {% set section_part = '${request-' + frontend %}
-frontend-node-{{ index + 1 }}-backend-client-csr-url = {{ section_part }}:connection-backend-client-csr-url}
+frontend-node-{{ i }}-backend-client-csr-url = {{ section_part }}:connection-backend-client-csr-url}
 {%- endfor %}
 {%- endif %}
 
 {#- Generate promises for requested nodes #}
-{%- for index, frontend in enumerate(frontend_list) %}
+{%- for i, frontend in frontend_node_list %}
 {%-   set part_name = 'promise-backend-haproxy-statistic-url-' + frontend %}
 {%-   do part_list.append(part_name) %}
 {%-   set section_part = '${request-' + frontend %}
 [{{ part_name }}]
 <= monitor-promise-base
 promise = check_url_available
-name = check-backend-haproxy-statistic-url-frontend-node-{{ index + 1 }}.py
+name = check-backend-haproxy-statistic-url-frontend-node-{{ i }}.py
 config-url =
   {{ section_part }}:connection-backend-haproxy-statistic-url}
+{%- endfor %}
+
+{%- for frontend in frontend_list %}
+{%-   set part_name = 'promise-request-' + frontend %}
+{%-   do part_list.append(part_name) %}
+[{{ part_name }}]
+<= monitor-promise-base
+promise = check_file_state
+name = check-request-{{ frontend }}.py
+config-filename = ${request-{{ frontend }}:failure-file}
+config-state = absent
 {%- endfor %}
 
 {#- Publish slave information #}
@@ -581,7 +597,7 @@ config-monitor-httpd-port = !py!{{ error_page_manager_partition_monitor_httpd_po
 {%- if 'error-page-manager-port' in slapparameter_dict %}
 config-error-page-manager-port = {{ dumps(slapparameter_dict['error-page-manager-port']) }}
 {%- endif %}
-config-shared-list = {{ dumps(epm_shared_list) }}
+config-shared-reference-list = {{ dumps(epm_shared_reference_list) }}
 config-cluster-identification = {{ instance_parameter_dict['root-instance-title'] }}
 
 software-url = ${slap-connection:software-release-url}
@@ -618,9 +634,9 @@ warning-slave-dict = {{ dumps(warning_slave_dict) }}
 active-slave-instance-list = {{ json_module.dumps(active_slave_instance_list, sort_keys=True) }}
 
 [frontend-information]
-{% for index, frontend in enumerate(frontend_list) %}
+{% for i, frontend in frontend_node_list %}
   {% set section_part = '${request-' + frontend %}
-frontend-node-{{ index + 1 }}-node-information-json = {{ section_part }}:connection-node-information-json}
+frontend-node-{{ i }}-node-information-json = {{ section_part }}:connection-node-information-json}
 {% endfor %}
 
 [instance-publish-slave-information]
@@ -638,9 +654,17 @@ extra-context =
     key shared_error_page_information request-error-page-manager:connection-shared-error-page-information
     key error_page_manager_frontend_base_url error-page-manager-frontend-url:base-url
     key publish_failsafe_error directory:publish-failsafe-error-var
+    key shared_information_directory directory:shared-information
+    key shared_information_htpasswd_directory directory:shared-information-htpasswd
+    key shared_information_password_directory directory:shared-information-password
+    key shared_information_base_url shared-information-url:base-url
+    import furl_module furl
+    import urllib_module urllib
 
 [monitor-base-url-dict]
+{#- buildout requests the partitions in sorted key order: keep kedifa first #}
 kedifa = ${request-kedifa:connection-monitor-base-url}
+request-error-page-manager = ${request-error-page-manager:connection-monitor-base-url}
 {% for frontend in frontend_section_list %}
 {{ frontend }} = {{ '${' + frontend + ':connection-monitor-base-url}' }}
 {% endfor %}
@@ -656,6 +680,9 @@ backup-caucased = ${:backup}/caucased
 master-introspection-var = ${:var}/master-introspection-nginx
 publish-failsafe-error-var = ${:var}/publish-failsafe-error
 publish-failsafe-check-var = ${:var}/publish-failsafe-check
+shared-information = ${:srv}/shared-information
+shared-information-htpasswd = ${:etc}/shared-information-htpasswd
+shared-information-password = ${:etc}/shared-information-password
 
 {% if aikc_enabled %}
 [directory]
@@ -760,11 +787,11 @@ config-command = ${aikc-sign-promise-wrapper:wrapper-path}
 recipe = slapos.cookbook:wrapper
 wrapper-path = ${directory:bin}/aikc-{{ csr }}-wrapper
 command-line = {{ software_parameter_dict['smart_caucase_signer'] }}
-  ${aikc-config:caucase-url}
+  "${aikc-config:caucase-url}"
   ${aikc-config:ca-certificate}
   ${directory:aikc}/{{ csr }}-done
   ${aikc-config:key}
-  ${request-{{ csr }}:connection-kedifa-csr-url}
+  "${request-{{ csr }}:connection-kedifa-csr-url}"
   "${request-{{ csr }}:connection-csr-certificate}"
 
 {% do part_list.append('aikc-%s' % (csr,)) %}
@@ -884,11 +911,11 @@ config-command = ${aibcc-sign-promise-wrapper:wrapper-path}
 recipe = slapos.cookbook:wrapper
 wrapper-path = ${directory:bin}/aibcc-{{ csr }}-wrapper
 command-line = {{ software_parameter_dict['smart_caucase_signer'] }}
-  ${aibcc-config:caucase-url}
+  "${aibcc-config:caucase-url}"
   ${aibcc-config:ca-certificate}
   ${directory:aibcc}/{{ csr }}-done
   ${aibcc-config:key}
-  ${request-{{ csr }}:connection-backend-client-csr-url}
+  "${request-{{ csr }}:connection-backend-client-csr-url}"
   "${request-{{ csr }}:connection-csr-certificate}"
 
 {% do part_list.append('aibcc-%s' % (csr,)) %}
@@ -985,7 +1012,9 @@ command-line = {{ software_parameter_dict['sqlite-web-bin'] }} -T -H ${:ip} -p $
 
 [error-page-manager-frontend]
 <= slap-connection
-recipe = slapos.cookbook:requestoptional
+recipe = software:frontend-slave-request
+required-option-list = config-url
+last-connection-file = ${directory:var}/request-error-page-manager-frontend-last-connection.json
 name = Error Page Manager Frontend
 software-url = http://git.erp5.org/gitweb/slapos.git/blob_plain/HEAD:/software/apache-frontend/software.cfg
 shared = true
@@ -1008,6 +1037,16 @@ init =
   else:
     options['operator-url'] = options['direct-operator-url']
     options['base-url'] = ''
+
+[shared-information-url]
+recipe = slapos.recipe.build
+url = ${master-introspection-frontend:connection-secure_access}
+path = ${master-introspection-template:shared-information-path}
+init =
+  import furl
+  url = furl.furl(options['url'])
+  url.set(path=options['path'])
+  options['base-url'] = url.tostr()
 
 [rejected-slave-publish]
 url = ${master-introspection-frontend-url:frontend-url}/${master-introspection-template:rejected-slave-path}/${rejected-slave-json:filename}
@@ -1049,6 +1088,7 @@ var = ${directory:master-introspection-var}
 pid = ${directory:var}/nginx-master-introspection-server.pid
 rejected-slave-path = rejected-slave
 publish-failsafe-error-path = publish-failsafe-error
+shared-information-path = shared-information
 inline =
   daemon off;
   pid ${:pid};
@@ -1084,6 +1124,17 @@ inline =
         autoindex off;
         sendfile on;
         sendfile_max_chunk 1m;
+      }
+      location /${:shared-information-path}/ {
+        return 404;
+      }
+      location ~ ^/${:shared-information-path}/(?<shared_information_reference>[^/.][^/]*)\.json$ {
+        if (!-f ${directory:shared-information-htpasswd}/$shared_information_reference.htpasswd) {
+          return 404;
+        }
+        auth_basic "Shared Information $shared_information_reference";
+        auth_basic_user_file ${directory:shared-information-htpasswd}/$shared_information_reference.htpasswd;
+        alias ${directory:shared-information}/$shared_information_reference.json;
       }
       location /${master-slave-introspection-server:access-slave-list-path} {
           proxy_pass http://${master-slave-introspection-server:ip}:${master-slave-introspection-server:port};
@@ -1257,6 +1308,29 @@ command = {{ software_parameter_dict['cdninstancenode-bin'] }} --cfg ${cdn-insta
 name = cdn-instance-node
 log = ${cdn-requester-configuration:cdn-requester-log}
 
+[logrotate-setup-validate]
+<= jinja2-template-base
+url = {{ software_parameter_dict['template_wrapper'] }}
+output = ${directory:scripts}/logrotate-setup-validate
+command =
+  if ${logrotate:wrapper-path} -d > ${:state-file-tmp} 2>&1 ; then
+    cat /dev/null > ${:state-file}
+    rm -f ${:state-file-tmp}
+  else
+    mv ${:state-file-tmp} ${:state-file}
+  fi
+extra-context =
+  key content :command
+state-file = ${directory:run}/logrotate-setup.state
+state-file-tmp = ${:state-file}.tmp
+
+[promise-logrotate-setup]
+<= monitor-promise-base
+promise = check_file_state
+name = ${:_buildout_section_name_}.py
+config-filename = ${logrotate-setup-validate:state-file}
+config-state = empty
+
 [check-publish-failsafe-error]
 recipe = plone.recipe.command
 directory = ${directory:publish-failsafe-check-var}
@@ -1312,6 +1386,7 @@ parts =
   master-introspection-frontend
   cdn-instance-node-cron
   logrotate-entry-cdn-requester
+  promise-logrotate-setup
   error-page-manager-frontend
 {%- for part in part_list %}
 {{ '  %s' % part }}
