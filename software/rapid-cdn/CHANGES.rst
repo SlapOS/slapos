@@ -15,29 +15,50 @@ Releases
    :depth: 1
    :backlinks: none
 
-Unreleased
+1.0.531 (2026-11-30)
 --------------------
 
-Changes on ``master`` since 1.0.519 (`compare <https://lab.nexedi.com/nexedi/slapos/-/compare/1.0.519...master>`__).
+Tag `1.0.531 <https://lab.nexedi.com/nexedi/slapos/-/tags/1.0.531>`__.
+
+Frontend node information, log access and replication moved to ``shared-information-url``
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[user]**
+
+**Breaking:** a slave no longer publishes ``log-access-url``,
+``replication_number`` and ``frontend-node-N-node-information-json``. It
+publishes ``shared-information-url`` instead: a JSON document with
+``log-access-url``, ``replication_number`` and ``frontend-node-information``
+(the ``node-id`` and ``version-hash-history`` of each frontend node, to
+resolve the ``Via`` header). The URL carries the credentials: the slave
+reference as the user and a password generated per slave, like
+``log-access-url``. The URL does not change; the document follows the
+cluster. Read these values from the document.
+(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
 
 Accept-Encoding with q-values reaches the backend unchanged
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 **[user]**
 
-``normalize-accept-encoding`` now honors client's ``Accept-Encoding`` with
-values like ``gzip;q=0`` and other unusual and does not change them.
+``normalize-accept-encoding`` now passes a client's ``Accept-Encoding``
+with q-values, like ``gzip;q=0``, or with other unusual values to the
+backend unchanged.
+(`!2296 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2296>`__)
 
 Introspection endpoints of a frontend node listen only on IPv6
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 **[operator]**
 
 The slave and the trafficserver introspection servers of a frontend
-node binds only to IPv6.
+node bind only to IPv6.
+(`!2287 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2287>`__)
 
 Network exposure information provided
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
 The "Network exposure" section of the README tells where to find each
 socket of the cluster and its client, to write the firewall rules.
+(`!2287 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2287>`__)
 
 An HTTP/3 request does not stop during a frontend reload
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -175,21 +196,6 @@ promise names change at the upgrade. Destroying a frontend node does
 not rename the values and the promise of the other frontend nodes.
 (`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
 
-Frontend node information, log access and replication moved to ``shared-information-url``
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-**[user]**
-
-**Breaking:** a slave no longer publishes ``log-access-url``,
-``replication_number`` and ``frontend-node-N-node-information-json``. It
-publishes ``shared-information-url`` instead: a JSON document with
-``log-access-url``, ``replication_number`` and ``frontend-node-information``
-(the ``node-id`` and ``version-hash-history`` of each frontend node, to
-resolve the ``Via`` header). The URL carries the credentials: the slave
-reference as the user and a password generated per slave, like
-``log-access-url``. The URL does not change; the document follows the
-cluster. Read these values from the document.
-(`!2273 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2273>`__)
-
 A change of the frontend nodes no longer republishes every slave
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 **[operator]**
@@ -209,9 +215,10 @@ The generated domain drops the dots of the slave reference
 A slave without ``custom_domain`` gets a domain made from its reference.
 The dots of the reference are now dropped too, like ``-`` and ``_``: the
 reference ``my.site`` gives ``mysite.<domain>``, not ``my.site.<domain>``.
+(`!2205 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2205>`__)
 
 No support request while a new slave waits for its key download URL
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 **[operator]**
 
 A new slave does not open a support request in the SlapOS Master while
@@ -223,7 +230,7 @@ slave.
 (`!2237 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2237>`__)
 
 A frontend node can be detached from its cluster
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 **[operator]**
 
 ``-frontend-i-detach`` makes frontend node ``i`` keep serving the configuration
