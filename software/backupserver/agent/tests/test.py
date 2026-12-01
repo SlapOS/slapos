@@ -53,4 +53,4 @@ class TestBackupServerAgent(InstanceTestCase):
       capture_output=True,
     )
     self.assertEqual(result.returncode, 0, result.stdout)
-    self.assertEqual(result.stdout, b'rdiff-backup 2.2.6\n')
+    self.assertEqual(result.stdout, b'rdiff-backup 2.2.6.post1\n')
