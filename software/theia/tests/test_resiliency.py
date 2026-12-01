@@ -641,6 +641,71 @@ class TestTheiaResilience(TheiaSyncMixin, ResilientTheiaTestCase):
     self._doSync()
     self._checkSync()
 
+  def test_second_sync_does_not_retransfer_unchanged_files(self):
+    # A second pull-backup sync onto an already-synced, unchanged import
+    # partition must send rsync deltas instead of retransferring whole files.
+    self._prepareExport()
+    self._doSync()
+    self._checkSync()
+
+    pull_backup_equeue_file = self.getPartitionPath(
+      'pull-backup', 'var', 'log', 'equeue.log')
+    import_backup_path = self.getPartitionPath('import', 'srv', 'backup', 'theia')
+
+    def statAll():
+      result = {}
+      for dirpath, dirnames, filenames in os.walk(import_backup_path):
+        for filename in filenames:
+          full = os.path.join(dirpath, filename)
+          try:
+            st = os.lstat(full)
+          except OSError:
+            continue
+          result[full] = st.st_ino
+      return result
+
+    before_inodes = statAll()
+    self.assertTrue(before_inodes)
+    with open(pull_backup_equeue_file, 'w') as fh:
+      fh.write('')
+
+    self._doSync()
+    self._checkSync()
+
+    with open(pull_backup_equeue_file) as fh:
+      equeue_log = fh.read()
+    after_inodes = statAll()
+
+    self.assertEqual(set(before_inodes), set(after_inodes))
+    # A file left untouched (same inode) is one rdiff-backup found to
+    # exactly match already, so it skipped restoring it at all: that is
+    # fine, and even better than a delta. A file that was rewritten (new
+    # inode, as rdiff-backup always restores via a temporary file and a
+    # rename) must have been restored using a delta, never by resending
+    # its whole content, which is what this test exists to check.
+    changed_file_list = [
+      path for path, ino in before_inodes.items() if after_inodes[path] != ino]
+    self.assertTrue(
+      changed_file_list, "no file was restored at all on the second sync")
+    match = re.search(
+      r'Restored (\d+) file\(s\) using rsync deltas totaling (\d+) byte\(s\)',
+      equeue_log)
+    self.assertIsNotNone(
+      match,
+      'no rsync delta summary was logged for the second sync: the push '
+      'did not use deltas to restore the already-synced files\n%s'
+      % equeue_log)
+    delta_file_count = int(match.group(1))
+    # Almost every rewritten file must have used a delta: a handful can
+    # legitimately fall back to a full snapshot (e.g. a file that changed
+    # type), but the push must not be retransferring the backup chain on
+    # every run, which is what this test exists to check.
+    self.assertGreater(
+      delta_file_count, len(changed_file_list) * 0.9,
+      "expected most rewritten files to have used a delta, got only %d "
+      "delta(s) logged for %d rewritten file(s)"
+      % (delta_file_count, len(changed_file_list)))
+
   def _prepareExport(self):
     # Deploy test instance
     self._deployEmbeddedSoftware(self._test_software_url, 'test_instance', self.test_instance_max_retries)
