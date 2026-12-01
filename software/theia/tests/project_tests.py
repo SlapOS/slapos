@@ -148,6 +148,11 @@ class TestTheiaResilienceERP5(ERP5Mixin, test_resiliency.TestTheiaResilience):
     # do nothing
     pass
 
+  # _prepareExport below waits for one real, scheduled backup cycle and
+  # then asserts an exact ZODB backup entry count: it assumes it runs only
+  # once per test class, same as test_twice above.
+  test_second_sync_does_not_retransfer_unchanged_files = test_twice
+
   def _prepareExport(self):
     super(TestTheiaResilienceERP5, self)._prepareExport()
 
@@ -289,6 +294,10 @@ class TestTheiaResiliencePeertube(TestTheiaResilienceWithShortPaths):
   def test_twice(self):
     # do nothing
     pass
+
+  # _prepareExport below waits for one real, scheduled backup cycle: it
+  # assumes it runs only once per test class, same as test_twice above.
+  test_second_sync_does_not_retransfer_unchanged_files = test_twice
 
   def _prepareExport(self):
     super(TestTheiaResiliencePeertube, self)._prepareExport()
@@ -502,6 +511,11 @@ class TestTheiaResilienceGitlab(TestTheiaResilienceWithShortPaths):
   def test_twice(self):
     # do nothing
     pass
+
+  # _prepareExport below creates a new Gitlab project and waits for one
+  # real, scheduled backup cycle: it assumes it runs only once per test
+  # class, same as test_twice above.
+  test_second_sync_does_not_retransfer_unchanged_files = test_twice
 
   def _prepareExport(self):
     super(TestTheiaResilienceGitlab, self)._prepareExport()
