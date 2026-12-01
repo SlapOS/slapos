@@ -50,7 +50,7 @@ import xmlrpc.client
 import psutil
 import requests
 import urllib3
-from slapos.testing.caucase import CaucaseService
+from slapos.testing.caucase import CaucaseCertificate, CaucaseService
 from slapos.testing.utils import CrontabMixin
 import zc.buildout.configparser
 
@@ -222,6 +222,85 @@ class TestExternalCaucase(ERP5InstanceTestCase, TestPublishedURLIsReachableMixin
     self.assertEqual(
       self.getRootPartitionConnectionParameterDict()['caucase-http-url'],
       self.getManagedResource("caucase", CaucaseService).url,
+    )
+
+
+class TestCaucaseAuthenticatorUrl(ERP5InstanceTestCase):
+  """Test caucase-authenticator-url enables client certificate authentication.
+  """
+  __partition_reference__ = 'cau'
+  __test_matrix__ = matrix((default,))
+
+  @classmethod
+  def getInstanceParameterDict(cls) -> dict:
+    caucase = cls.getManagedResource('caucase', CaucaseService)
+    client_certificate = cls.getManagedResource(
+      'client_certificate', CaucaseCertificate)
+    client_certificate.request('erp5 client', caucase)
+    return {
+      '_': json.dumps({
+        'caucase-authenticator-url': caucase.url,
+        'zope-partition-dict': {
+          'default': {
+            'family': 'default',
+            'ssl-authentication': True,
+          },
+          # Do not request the default frontend, it would also have to
+          # authenticate to the balancer.
+          'other': {
+            'family': 'other',
+            'port-base': 2300,
+          },
+        },
+      }),
+    }
+
+  def test_caucase_authenticator_url_is_forwarded_to_balancer(self) -> None:
+    caucase = self.getManagedResource('caucase', CaucaseService)
+    with open(os.path.join(self.computer_partition_root_path,
+                           '.installed-switch-softwaretype.cfg')) as f:
+      installed = zc.buildout.configparser.parse(f, 'installed')
+    balancer_ssl = json.loads(installed['request-balancer']['config-ssl'])
+    self.assertIn(caucase.url, balancer_ssl['frontend-caucase-url-list'])
+
+  def test_client_certificate_is_required(self) -> None:
+    client_certificate = self.getManagedResource(
+      'client_certificate', CaucaseCertificate)
+    param_dict = self.getRootPartitionConnectionParameterDict()
+    virtual_host_url = urllib.parse.urljoin(
+      param_dict['family-default'],
+      '/VirtualHostBase/https/virtual-host-name:1234/{}/VirtualHostRoot/_vh_virtual_host_root/'
+      .format(param_dict['site-id']))
+
+    with self.assertRaisesRegex(Exception, 'certificate required'):
+      requests.get(virtual_host_url, verify=False, timeout=10)
+
+    # The CA and CRL are downloaded asynchronously by the balancer, so the
+    # first requests with the client certificate might be rejected.
+    deadline = time.time() + 30
+    while True:
+      try:
+        response = requests.get(
+          virtual_host_url,
+          cert=(client_certificate.cert_file, client_certificate.key_file),
+          verify=False,
+          allow_redirects=False,
+          timeout=10,
+        )
+      except requests.exceptions.RequestException:
+        if time.time() > deadline:
+          raise
+        time.sleep(1)
+        continue
+      if response.status_code in (404, 500, 503) and time.time() < deadline:
+        time.sleep(1)
+        continue
+      break
+
+    self.assertEqual(requests.codes.found, response.status_code)
+    self.assertEqual(
+      response.headers['Location'],
+      'https://virtual-host-name:1234/virtual_host_root/login_form',
     )
 
 

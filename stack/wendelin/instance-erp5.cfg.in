@@ -84,6 +84,13 @@ tmp = ${buildout:directory}/tmp
 
 {% set balancer_dict = slapparameter_dict.setdefault('balancer', {}) -%}
 {% do balancer_dict.setdefault('ssl', {}) %}
+{% set caucase_authenticator_url = slapparameter_dict.get('caucase-authenticator-url') -%}
+{% if caucase_authenticator_url -%}
+{%   set frontend_caucase_url_list = balancer_dict['ssl'].setdefault('frontend-caucase-url-list', []) -%}
+{%   if caucase_authenticator_url not in frontend_caucase_url_list -%}
+{%     do frontend_caucase_url_list.append(caucase_authenticator_url) -%}
+{%   endif -%}
+{% endif -%}
 {% if caucase_url %}
 {%   do balancer_dict['ssl'].setdefault('caucase-url', caucase_url) -%}
 

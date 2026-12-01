@@ -595,6 +595,12 @@
       ],
       "type": "object"
     },
+    "caucase-authenticator-url": {
+      "title": "Caucase URL for SSL authentication",
+      "description": "Caucase URL used to download the CA certificate and CRL for authenticating clients with SSL certificates. The certificate subject CN is forwarded as Remote-User.",
+      "type": "string",
+      "format": "uri"
+    },
     "test-runner": {
       "description": "Test runner parameters.",
       "additionalProperties": false,
