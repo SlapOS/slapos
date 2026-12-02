@@ -51,7 +51,5 @@ context =
     section test_image_repository test-image-repository
 
 [test-image-repository]
-${download-image-debian-9:md5sum} = ${download-image-debian-9:target}
-${download-image-debian-10:md5sum} = ${download-image-debian-10:target}
-${download-image-debian-11:md5sum} = ${download-image-debian-11:target}
+${download-image-debian-13:md5sum} = ${download-image-debian-13:target}
 
