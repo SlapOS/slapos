@@ -31,7 +31,7 @@ sla-computer_guid = ${slap-connection:computer-id}
 # Passed by request
 config-virtual-hard-drive-url = ${image-to-test:url}
 config-virtual-hard-drive-md5sum = ${image-to-test:md5sum}
-{% if slapparameter_dict.get('image-to-test-gzipped') in (True, 'true') -%}
+{% if slapparameter_dict.get('image-to-test-gzipped') -%}
 config-virtual-hard-drive-gzipped = true
 {% endif -%}
 
