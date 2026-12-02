@@ -29,6 +29,7 @@ import json
 import os
 import pathlib
 import ssl
+import subprocess
 import urllib.parse
 import urllib.request
 
@@ -113,6 +114,45 @@ class OMailGwPublishTestCase(SlapOSInstanceTestCase):
     parameter_dict = self.getConnectionParameterDict()
     user_me_payload = self.apiRequest('/user/me', token=self.loginRoot())
     self.assertEqual(user_me_payload['email'], parameter_dict['root-user'])
+
+  def test_omailgw_fluentd_bridge_with_registered_server(self):
+    partition_path = pathlib.Path(self.computer_partition_root_path)
+    bridge = str(partition_path / 'bin' / 'omailgw-fluentd-bridge')
+    tag = 'relay.mailrelay.example.com'
+    marker = partition_path / 'srv' / 'omailgw-cli' / 'marker' / tag
+    chunk = partition_path / 'tmp' / 'fluentd-bridge-test.log'
+    chunk.write_text(json.dumps({
+      'tag': tag,
+      'log': 'Nov 23 16:03:51 relay postfix/smtpd[1]: '
+             'connect from unknown[2001:db8::1]',
+    }) + '\n')
+
+    def runBridge(count):
+      process_list = [
+        subprocess.Popen(
+          [bridge, str(chunk)],
+          stdout=subprocess.PIPE,
+          stderr=subprocess.STDOUT,
+          universal_newlines=True,
+        ) for _ in range(count)]
+      for process in process_list:
+        output = process.communicate(timeout=300)[0]
+        self.assertEqual(process.returncode, 0, output)
+
+    # The first run registers the server of the relay in oMailGw.
+    runBridge(1)
+    self.assertTrue(marker.exists())
+
+    # Without the marker file, the server exists in oMailGw. Fluentd can
+    # start several bridges of the same relay at the same time.
+    marker.unlink()
+    runBridge(3)
+    self.assertTrue(marker.exists())
+
+    hostname_list = [
+      server['hostname']
+      for server in self.apiRequest('/server/list', token=self.loginRoot())]
+    self.assertEqual(hostname_list.count(tag), 1)
 
   def test_omailgw_upgrade_replaces_code_and_preserves_state(self):
     partition_path = pathlib.Path(self.computer_partition_root_path)

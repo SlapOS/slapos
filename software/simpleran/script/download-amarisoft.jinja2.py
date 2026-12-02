@@ -109,7 +109,7 @@ os.makedirs(amarisoft_license_dir, exist_ok=True)
 
 # Check current Amarisoft licenses
 license_list = [license for license in \
-  os.listdir(amarisoft_license_dir) if re.match(fr"{product}-[0-9]*.[0-9]{4}-[0-9]{2}-[0-9]{2}.key", license)]
+  os.listdir(amarisoft_license_dir) if re.match(product + r"-[0-9]*.[0-9]{4}-[0-9]{2}-[0-9]{2}.key", license)]
 try:
     last_license_timestamp, last_license_expiration = sorted([license.split(f"{product}-")[1].split('.license')[0].split('.') for license in license_list])[0]
 except IndexError:
@@ -173,28 +173,30 @@ if check_amarisoft or check_fpga or download_license:
                     for l in f:
                         if l.startswith('version='):
                             license_expiration = l.split('=')[1].strip()
-                license_path = amarisoft_license_dir / f'{product}-{license_timestamp}.{license_expiration}.key'
-                with open(opt_license_path, 'rb') as opt_license:
-                    with open(license_path, 'wb+') as f:
-                        f.write(opt_license.read())
+                if license_expiration > last_license_expiration:
+                    license_path = amarisoft_license_dir / f'{product}-{license_timestamp}.{license_expiration}.key'
+                    with open(opt_license_path, 'rb') as opt_license:
+                        with open(license_path, 'wb+') as f:
+                            f.write(opt_license.read())
             except FileNotFoundError as e:
                 pass
 
     if check_amarisoft or check_fpga:
 
+        flavour = "unpatched" if sdr100 else "patched"
         meta = [
           f'cn=="{cn}"',
           f'version=="{version}"',
           f'revision=="{revision}"',
+          f'flavour=="{flavour}"',
           f'timestamp>>"{current_amarisoft_timestamp}"',
         ]
-        if sdr100:
-            meta.append(f'flavour=="unpatched"')
         key_data_list = NetworkcacheFilter(meta)(list(nc.select('key-private:amarisoft')))
         meta = [
           f'fpga_version=="{fpga_version}"',
           f'version=="{version}"',
           f'revision=="{revision}"',
+          f'flavour=="{flavour}"',
           f'timestamp>>"{current_fpga_timestamp}"',
         ]
         fpga_data_list = NetworkcacheFilter(meta)(list(nc.select('file-private:fpga')))
@@ -215,10 +217,9 @@ if check_amarisoft or check_fpga or download_license:
             meta = [
               f'version=="{version}"',
               f'revision=="{revision}"',
+              f'flavour=="{flavour}"',
               f'timestamp>>"0"',
             ]
-            if sdr100:
-                meta.append(f'flavour=="unpatched"')
             amarisoft_data_list = NetworkcacheFilter(meta)(list(nc.select('file-private:amarisoft')))
             amarisoft_timestamp = int(amarisoft_data_list[0]['timestamp'])
             # Get Nonce / IV
@@ -286,10 +287,10 @@ if check_amarisoft or check_fpga or download_license:
                 src = nc.download(fpga_data_list[0]['sha512']) # Download from shacache
                 reader = DecryptingReader(src, private_symmetric_key, nonce) # Decrypt
                 with tempfile.TemporaryDirectory() as tmpdir:
-                    with open(tmpdir / 'fpga.bin', 'wb+') as f:
+                    with open(f'{tmpdir}/fpga.bin', 'wb+') as f:
                         shutil.copyfileobj(reader, f)
-                    write_timestamp('f{tmpdir}/timestamp', fpga_timestamp)
-                    write_timestamp('f{tmpdir}/download_time', int(time.time()))
+                    write_timestamp(f'{tmpdir}/timestamp', fpga_timestamp)
+                    write_timestamp(f'{tmpdir}/download_time', int(time.time()))
                     shutil.rmtree(fpga_path, ignore_errors=True) 
                     shutil.move(tmpdir, fpga_path)
 

@@ -1,13 +1,15 @@
 #!{{ python3_bin }}
 
+import ctypes
+import fcntl
 import json
 import os
 import pathlib
 import re
+import signal
 import ssl
 import subprocess
 import sys
-import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -18,9 +20,15 @@ ROOT_PASSWORD = "{{ root_password }}"
 CLI_CONFIG = "{{ cli_config }}"
 CLI_CWD = "{{ cli_cwd }}"
 CLI_SCRIPT = "{{ cli_script }}"
+LOCK_DIR = "{{ lock_dir }}"
 MARKER_DIR = "{{ marker_dir }}"
 PHP_BIN = "{{ php_bin }}"
 PHP_INI = "{{ php_ini }}"
+
+# omailgw-cli.php exits with this code when another omailgw-cli.php
+# process holds the lock of the same server.
+CLI_EXIT_LOCKED = 12
+PR_SET_PDEATHSIG = 1
 
 
 SSL_CONTEXT = ssl.create_default_context()
@@ -28,9 +36,12 @@ SSL_CONTEXT.check_hostname = False
 SSL_CONTEXT.verify_mode = ssl.CERT_NONE
 
 
+def _safe_tag(tag):
+  return re.sub(r"[^A-Za-z0-9_.-]", "_", tag)
+
+
 def _marker_path(tag):
-  safe_tag = re.sub(r"[^A-Za-z0-9_.-]", "_", tag)
-  return os.path.join(MARKER_DIR, safe_tag)
+  return os.path.join(MARKER_DIR, _safe_tag(tag))
 
 
 def _relay_domain(tag):
@@ -38,50 +49,71 @@ def _relay_domain(tag):
   return domain or tag
 
 
+def _api_request(path, token=None, method='GET', params=None):
+  url = '%s/%s' % (API_URL, path)
+  if params:
+    url += '?' + urllib.parse.urlencode(params)
+  headers = {'Accept': 'application/json'}
+  if token:
+    headers['Authorization'] = 'Bearer %s' % token
+  request = urllib.request.Request(url, method=method, headers=headers)
+  with urllib.request.urlopen(request, context=SSL_CONTEXT) as response:
+    body = response.read()
+  return json.loads(body) if body else None
+
+
 def _login_root():
-  params = urllib.parse.urlencode({
+  payload = _api_request('user/login', method='POST', params={
     'email': ROOT_USER,
     'password': ROOT_PASSWORD,
   })
-  request = urllib.request.Request(
-    '%s/user/login?%s' % (API_URL, params),
-    method='POST',
-  )
-  with urllib.request.urlopen(request, context=SSL_CONTEXT) as response:
-    payload = json.load(response)
-  token = payload.get('token')
+  token = payload.get('token') if isinstance(payload, dict) else None
   if not token:
     raise RuntimeError('oMailGw root login did not return a token')
   return token
 
 
+def _server_exists(token, tag):
+  server_list = _api_request('server/list', token) or ()
+  return any(server.get('hostname') == tag for server in server_list)
+
+
 def _ensure_server(token, tag):
+  # The marker file records that the server of the relay exists in oMailGw.
+  # server/add fails for a hostname that exists, thus the bridge adds the
+  # server only when server/list does not contain the hostname.
   marker_path = _marker_path(tag)
   if os.path.exists(marker_path):
     return
-  params = urllib.parse.urlencode({
-    'hostname': tag,
-    'domain': _relay_domain(tag),
-  })
-  request = urllib.request.Request(
-    '%s/server/add?%s' % (API_URL, params),
-    method='POST',
-    headers={
-      'Accept': 'application/json',
-      'Authorization': 'Bearer %s' % token,
-    },
-  )
-  try:
-    with urllib.request.urlopen(request, context=SSL_CONTEXT):
-      pass
-  except urllib.error.HTTPError as error:
-    body = error.read().decode('utf-8', 'replace').lower()
-    if error.code not in (400, 409, 422) and 'exist' not in body and 'already' not in body:
-      raise
+  if not _server_exists(token, tag):
+    _api_request('server/add', token, method='POST', params={
+      'hostname': tag,
+      'domain': _relay_domain(tag),
+    })
   pathlib.Path(marker_path).touch()
 
 
+def _lock_relay(tag):
+  # Fluentd can start several bridges at the same time. One lock for each
+  # relay makes the bridges of a relay run omailgw-cli.php one after the
+  # other, so that omailgw-cli.php does not exit with CLI_EXIT_LOCKED.
+  pathlib.Path(LOCK_DIR).mkdir(parents=True, exist_ok=True)
+  lock_file = open(os.path.join(LOCK_DIR, _safe_tag(tag) + '.lock'), 'a')
+  fcntl.flock(lock_file, fcntl.LOCK_EX)
+  return lock_file
+
+
 def _run_cli(tag, line_list):
+  parent_pid = os.getpid()
+
+  def stop_with_parent():
+    # Fluentd kills the bridge when command_timeout expires. omailgw-cli.php
+    # then receives SIGTERM, and does not keep the lock of the server.
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+    if os.getppid() != parent_pid:
+      os._exit(1)
+
   env = os.environ.copy()
   env['OMAILGW_SERVER_HOSTNAME'] = tag
   input_data = ''.join(
@@ -101,6 +133,7 @@ def _run_cli(tag, line_list):
     env=env,
     input=input_data,
     text=True,
+    preexec_fn=stop_with_parent,
   )
   return process.returncode
 
@@ -135,14 +168,15 @@ def main():
 
   token = _login_root()
   for tag, line_list in tag_dict.items():
-    _ensure_server(token, tag)
-    return_code = _run_cli(tag, line_list)
-    if return_code:
-      marker_path = _marker_path(tag)
-      if os.path.exists(marker_path):
-        os.unlink(marker_path)
+    with _lock_relay(tag):
       _ensure_server(token, tag)
       return_code = _run_cli(tag, line_list)
+      if return_code and return_code != CLI_EXIT_LOCKED:
+        # The server can be missing in oMailGw. Check the server again, and
+        # run omailgw-cli.php one more time.
+        os.unlink(_marker_path(tag))
+        _ensure_server(token, tag)
+        return_code = _run_cli(tag, line_list)
       if return_code:
         return return_code
   return 0

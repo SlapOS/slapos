@@ -32,5 +32,16 @@
     path {{ bridge_buffer }}/
     flush_mode interval
     flush_interval 5s
+    # Small chunks let the bridge process one chunk within command_timeout,
+    # also when a backlog accumulates.
+    chunk_limit_size 1m
+    # The exec output commits a chunk only when the bridge exits. A commit
+    # timeout longer than command_timeout prevents Fluentd from sending the
+    # same chunk to a second bridge while the first bridge still runs.
+    delayed_commit_timeout 360
+    # Keep the chunks while the bridge fails, and retry at least every
+    # 5 minutes.
+    retry_forever true
+    retry_max_interval 300
   </buffer>
 </match>

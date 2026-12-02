@@ -62,6 +62,7 @@ mariadb-data = $${:srv}/mariadb
 omailgw-cli = $${:srv}/omailgw-cli
 omailgw-cli-var = $${:omailgw-cli}/var
 omailgw-cli-marker = $${:omailgw-cli}/marker
+omailgw-fluentd-bridge-lock = $${:run}/omailgw-fluentd-bridge
 fluentd-buffer = $${:var}/fluentd-buffer
 fluentd-exec-buffer = $${:var}/fluentd-exec-buffer
 deployment-state = $${:var}/deployment
@@ -505,6 +506,7 @@ context =
   key cli_config omailgw-cli-config:output
   key cli_cwd :cli-cwd
   key cli_script :cli-script
+  key lock_dir directory:omailgw-fluentd-bridge-lock
   key marker_dir directory:omailgw-cli-marker
   key php_bin :php-bin
   key php_ini php.ini-conf:output
