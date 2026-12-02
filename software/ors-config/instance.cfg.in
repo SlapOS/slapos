@@ -1,0 +1,115 @@
+[buildout]
+parts =
+  publish
+  ors-config-attention-promise
+extends =
+  {{ template_monitor }}
+
+eggs-directory = {{ buildout['eggs-directory'] }}
+develop-eggs-directory = {{ buildout['develop-eggs-directory'] }}
+offline = true
+
+[slap-configuration]
+<= slap-connection
+recipe = slapos.cookbook:slapconfiguration.jsonschema
+jsonschema = {{ software_json }}
+set-default = main
+validate-parameters = main
+
+[directory]
+recipe = slapos.cookbook:mkdirectory
+home = ${buildout:directory}
+etc = ${:home}/etc
+var = ${:home}/var
+
+# Call the ORS root API: apply the parameters and read the state of the device
+[ors-config]
+recipe = slapos.recipe.build
+configuration = ${slap-configuration:configuration}
+attention-file = ${directory:var}/ors-config-attention
+script-path = {{ ors_config_py }}
+depends-bouture = ${bouture-parameters:recipe}
+init =
+  with open(options['script-path']) as f:
+    exec(f.read())
+
+# Fail while a network change waits for a confirmation, or while there are
+# warnings. The published parameters give the details.
+[ors-config-attention-promise]
+<= monitor-promise-base
+promise = check_file_state
+name = ${:_buildout_section_name_}.py
+config-filename = ${ors-config:attention-file}
+config-state = empty
+
+[publish]
+<= monitor-publish
+recipe = slapos.cookbook:publish.serialised
+network-status = ${ors-config:network-status}
+network-hash = ${ors-config:network-hash}
+network-confirm-deadline = ${ors-config:network-confirm-deadline}
+warning = ${ors-config:warning}
+ipv6-interface = ${ors-config:ipv6-interface}
+ipv6-mode = ${ors-config:ipv6-mode}
+re6stnet = ${ors-config:re6stnet}
+interfaces = ${ors-config:interfaces}
+default-routes = ${ors-config:default-routes}
+dns-servers = ${ors-config:dns-servers}
+slapos-master-url = ${ors-config:slapos-master-url}
+slapos-computer-id = ${ors-config:slapos-computer-id}
+slapos-certificate = ${ors-config:slapos-certificate}
+
+# The monitor frontend is not reachable when the ORS is offline
+[check-monitor-password-promise]
+recipe =
+[monitor-frontend-promise]
+recipe =
+
+# Bouture: let "slapos node bouture" move this instance to the local
+# slapproxy of the ORS. The raw parameters, without the defaults of the
+# schema, go to bouture.json.
+[bouture-slap-configuration]
+<= slap-connection
+recipe = slapos.cookbook:slapconfiguration.serialised
+
+[bouture-parameters]
+recipe = slapos.recipe.build
+slap-configuration = ${bouture-slap-configuration:configuration}
+instance-title = ${bouture-slap-configuration:instance-title}
+instance-state = ${bouture-slap-configuration:instance-state}
+software-type = ${bouture-slap-configuration:slap-software-type}
+software-url = ${bouture-slap-configuration:software-release-url}
+ipv4-random = ${bouture-slap-configuration:ipv4-random}
+ipv6-random = ${bouture-slap-configuration:ipv6-random}
+bouture-file = ${directory:home}/bouture.json
+init =
+  import copy, json, os, tempfile
+  config = copy.deepcopy(options['slap-configuration'])
+  # Do not copy the secrets to the local slapproxy: an empty value keeps the
+  # current certificate and key.
+  slapos = config.get('slapos')
+  if isinstance(slapos, dict):
+    slapos.pop('certificate', None)
+    slapos.pop('key', None)
+  path = options['bouture-file']
+  d = os.path.dirname(path)
+  fd, tmp = tempfile.mkstemp(dir=d, prefix='.bouture.', suffix='.tmp')
+  try:
+    with os.fdopen(fd, 'w') as f:
+      json.dump({
+        'config': {'_': json.dumps(config)},
+        'software-type': options['software-type'],
+        'software-url': options['software-url'],
+        'shared-list': [],
+        'instance-title': options['instance-title'],
+        'instance-state': options['instance-state'],
+        'ipv4-random': options['ipv4-random'],
+        'ipv6-random': options['ipv6-random'],
+      }, f)
+      f.flush()
+      os.fsync(f.fileno())
+    os.replace(tmp, path)
+  except BaseException:
+    if os.path.exists(tmp):
+      os.unlink(tmp)
+    raise

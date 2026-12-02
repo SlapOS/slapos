@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "title": "Output Parameters",
+  "properties": {
+    "network-status": {
+      "title": "Network status",
+      "description": "committed, pending (confirm before network-confirm-deadline), rejected (rolled back), or not-requested.",
+      "type": "string"
+    },
+    "network-hash": {
+      "title": "Network hash",
+      "description": "Hash of the requested network configuration. Copy it into the Confirmation parameter to keep a pending configuration.",
+      "type": "string"
+    },
+    "network-confirm-deadline": {
+      "title": "Confirmation deadline",
+      "description": "UTC time when a pending network configuration rolls back.",
+      "type": "string"
+    },
+    "warning": {
+      "title": "Warnings",
+      "type": "string"
+    },
+    "ipv6-interface": {
+      "title": "IPv6 interface",
+      "description": "Interface where slapos takes the IPv6 addresses.",
+      "type": "string"
+    },
+    "ipv6-mode": {
+      "title": "Committed IPv6 mode",
+      "type": "string"
+    },
+    "re6stnet": {
+      "title": "re6stnet service",
+      "type": "string"
+    },
+    "interfaces": {
+      "title": "Physical interfaces",
+      "type": "string"
+    },
+    "default-routes": {
+      "title": "Default routes",
+      "type": "string"
+    },
+    "dns-servers": {
+      "title": "DNS servers in use",
+      "type": "string"
+    },
+    "slapos-master-url": {
+      "title": "SlapOS master URL",
+      "type": "string"
+    },
+    "slapos-computer-id": {
+      "title": "Computer reference",
+      "type": "string"
+    },
+    "slapos-certificate": {
+      "title": "Computer certificate",
+      "description": "Subject and expiry date.",
+      "type": "string"
+    }
+  }
+}

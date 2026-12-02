@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "title": "Input Parameters",
+  "additionalProperties": false,
+  "properties": {
+    "slapos": {
+      "title": "SlapOS node",
+      "description": "Connection of the ORS to its SlapOS master. An empty field keeps the current value. If you change the master, this instance stays on the old master: request it again on the new master.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "master-url": {
+          "title": "Master URL",
+          "description": "URL of the SlapOS master, for example https://slap.vifib.com/",
+          "type": "string",
+          "default": ""
+        },
+        "certificate": {
+          "title": "Computer certificate",
+          "description": "PEM certificate of the computer. Its common name must end with the computer reference (COMP-NNNN).",
+          "type": "string",
+          "textarea": true,
+          "default": ""
+        },
+        "key": {
+          "title": "Computer key",
+          "description": "PEM private key of the computer certificate.",
+          "type": "string",
+          "textarea": true,
+          "default": ""
+        }
+      }
+    },
+    "network": {
+      "title": "Network",
+      "description": "Network configuration. A change stays active only until the confirmation deadline: to keep it, copy the published network-hash into Confirmation and submit again.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ipv6-mode": {
+          "title": "IPv6 mode",
+          "description": "re6st: re6stnet gives the IPv6 addresses. static: the address below, and re6stnet is stopped.",
+          "type": "string",
+          "enum": [
+            "re6st",
+            "static"
+          ],
+          "default": "re6st"
+        },
+        "static-ipv6": {
+          "title": "Static IPv6",
+          "description": "Used when the IPv6 mode is static. The address goes on the slapos IPv6 interface, and the partitions take their addresses from its prefix.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "address": {
+              "title": "Address and prefix length",
+              "description": "For example 2001:db8:0:100::1/56. With the default slapos format settings, the prefix must be /56 or shorter.",
+              "type": "string"
+            },
+            "gateway": {
+              "title": "Gateway",
+              "description": "IPv6 gateway, link-local or inside the prefix.",
+              "type": "string"
+            },
+            "mtu": {
+              "title": "MTU",
+              "description": "MTU of the interface.",
+              "type": "integer",
+              "minimum": 1280,
+              "maximum": 9000
+            }
+          }
+        },
+        "dns": {
+          "title": "DNS",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "title": "DNS mode",
+              "description": "default: the DNS servers of the system configuration. dhcp: the DNS servers that DHCP gives. manual: the servers below.",
+              "type": "string",
+              "enum": [
+                "default",
+                "dhcp",
+                "manual"
+              ],
+              "default": "default"
+            },
+            "server-list": {
+              "title": "DNS servers",
+              "description": "IPv4 or IPv6 addresses, in order of priority. Used when the DNS mode is manual.",
+              "type": "array",
+              "maxItems": 3,
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            }
+          }
+        },
+        "confirm-timeout-minutes": {
+          "title": "Confirmation timeout (minutes)",
+          "description": "Time to confirm a network change. Without a confirmation, the previous configuration comes back.",
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 60,
+          "default": 10
+        },
+        "revision": {
+          "title": "Revision",
+          "description": "Increase this number to apply again a configuration that was rolled back.",
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        },
+        "confirm": {
+          "title": "Confirmation",
+          "description": "Copy the published network-hash here to keep the pending network configuration.",
+          "type": "string",
+          "default": ""
+        }
+      }
+    },
+    "monitor-interface-url": {
+      "title": "Monitor Interface URL",
+      "description": "URL to the monitor app used in monitor setup URL",
+      "type": "string",
+      "default": "https://monitor.app.officejs.com/#page=ojsm_landing"
+    },
+    "root-api-command": {
+      "title": "Root API command",
+      "description": "Command prefix of the ORS root API. Change it only for tests.",
+      "type": "string",
+      "default": "/usr/bin/sudo -n /opt/ors-config"
+    }
+  }
+}
