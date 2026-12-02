@@ -33,7 +33,7 @@ init =
   with open(options['script-path']) as f:
     exec(f.read())
 
-# Fail while a network change waits for a confirmation, or while there are
+# Fail while a change waits for a confirmation, or while there are
 # warnings. The published parameters give the details.
 [ors-config-attention-promise]
 <= monitor-promise-base
@@ -45,14 +45,14 @@ config-state = empty
 [publish]
 <= monitor-publish
 recipe = slapos.cookbook:publish.serialised
-network-status = ${ors-config:network-status}
-network-hash = ${ors-config:network-hash}
-network-confirm-deadline = ${ors-config:network-confirm-deadline}
+configuration-status = ${ors-config:configuration-status}
+configuration-hash = ${ors-config:configuration-hash}
+confirm-deadline = ${ors-config:confirm-deadline}
 warning = ${ors-config:warning}
-ipv6-interface = ${ors-config:ipv6-interface}
 ipv6-mode = ${ors-config:ipv6-mode}
 re6stnet = ${ors-config:re6stnet}
-interfaces = ${ors-config:interfaces}
+link = ${ors-config:link}
+addresses = ${ors-config:addresses}
 default-routes = ${ors-config:default-routes}
 dns-servers = ${ors-config:dns-servers}
 slapos-master-url = ${ors-config:slapos-master-url}

@@ -13,14 +13,15 @@ on the ORS for the API.
 ## Requirements
 
 - The ors playbook with the `ors-config` role.
-- re6st and slapos take the IPv6 addresses from a physical interface: in
-  `/etc/opt/slapos/slapos.cfg`, `interface_name` (or `ipv6_interface`) is a
-  physical interface, not `lo`. While it is `lo`, the instance fails with
-  `re6st/slapos IPv6 is still on lo`.
+- re6st and slapos take the IPv6 addresses from the network port of the ORS,
+  not from the loopback interface. The ors-offline playbook does this
+  configuration. Before it, the instance fails with
+  `re6st and slapos still take the IPv6 addresses from the loopback interface`.
 
 ## Parameters
 
-All parameters are optional. A missing section changes nothing.
+All parameters are optional. Without `network` and `slapos`, the instance
+changes nothing and shows the state of the ORS.
 
 ### slapos
 
@@ -34,48 +35,64 @@ An empty field keeps the current value. The certificate and the key do not go
 to `bouture.json`, so the local slapproxy does not get them.
 
 If you change the master, this instance stays on the old master. Request it
-again on the new master.
+again on the new master, with the confirmation.
 
 ### network
+
+A missing section keeps the current network configuration.
 
 | Parameter | Use |
 |---|---|
 | `ipv6-mode` | `re6st` (default) or `static` |
 | `static-ipv6.address` | Address and prefix length, for example `2001:db8:0:100::1/56` |
 | `static-ipv6.gateway` | IPv6 gateway, link-local or inside the prefix |
-| `static-ipv6.mtu` | MTU of the interface |
+| `static-ipv6.mtu` | MTU of the network port |
 | `dns.mode` | `default` (system servers), `dhcp` or `manual` |
 | `dns.server-list` | Up to 3 servers, in order of priority, for the `manual` mode |
-| `confirm-timeout-minutes` | Time to confirm a change, 2 to 60 minutes (default 10) |
-| `revision` | Increase it to apply again a configuration that was rolled back |
-| `confirm` | Hash of the pending configuration, to keep it |
 
-IPv4 DHCP and IPv6 link-local addressing stay enabled on every physical port.
+IPv4 DHCP and IPv6 link-local addressing stay enabled on every network port.
 
 In the `static` mode, slapos format takes the partition addresses from the
 prefix of `static-ipv6.address`. With the default settings of the ORS
 (`ipv6_prefixshift = 7`), the prefix must be /56 or shorter. The instance shows
 a warning when the prefix is too long.
 
-## Confirmation of a network change
+### Confirmation
 
-1. Change the `network` parameters and submit.
-2. The instance publishes `network-status = pending`, `network-hash` and
-   `network-confirm-deadline`. Its promise fails until you confirm.
-3. Check that the ORS is still reachable. Copy `network-hash` into the
+These parameters apply to the `network` and `slapos` sections together.
+
+| Parameter | Use |
+|---|---|
+| `confirm-timeout-minutes` | Time to confirm a change, 2 to 60 minutes (default 10) |
+| `revision` | Increase it to apply again a configuration that was rolled back |
+| `confirm` | Hash of the pending configuration, to keep it |
+
+## Confirmation of a change
+
+1. Change the `network` or `slapos` parameters and submit.
+2. The instance publishes `configuration-status = pending`,
+   `configuration-hash` and `confirm-deadline`. Its promise fails until you
+   confirm.
+3. Check that the ORS is still reachable. Copy `configuration-hash` into the
    `confirm` parameter and submit again before the deadline.
-4. The instance publishes `network-status = committed`.
+4. The instance publishes `configuration-status = committed`.
 
-Without a confirmation, the ORS restores the previous configuration at the
-deadline, and the instance publishes `network-status = rejected`. A reboot
-also restores the previous configuration of a pending change.
+Without a confirmation, the ORS restores the previous network and slapos
+configuration at the deadline, and the instance publishes
+`configuration-status = rejected`. A reboot also restores the previous
+configuration of a pending change. If the new master URL or certificate does
+not work, the ORS cannot get the confirmation, so the previous configuration
+comes back.
 
 A change that gives the same result as the committed configuration is
 committed at once.
 
 ## Published parameters
 
-`network-status`, `network-hash`, `network-confirm-deadline`, `warning`,
-`ipv6-interface`, `ipv6-mode`, `re6stnet`, `interfaces`, `default-routes`,
-`dns-servers`, `slapos-master-url`, `slapos-computer-id`,
-`slapos-certificate`, and the monitor parameters.
+`configuration-status`, `configuration-hash`, `confirm-deadline`, `warning`,
+`ipv6-mode`, `re6stnet`, `link`, `addresses`, `default-routes`, `dns-servers`,
+`slapos-master-url`, `slapos-computer-id`, `slapos-certificate`, and the
+monitor parameters.
+
+The ORS uses one network port, so the published parameters do not show port
+names.

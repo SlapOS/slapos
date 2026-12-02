@@ -6,7 +6,7 @@
   "properties": {
     "slapos": {
       "title": "SlapOS node",
-      "description": "Connection of the ORS to its SlapOS master. An empty field keeps the current value. If you change the master, this instance stays on the old master: request it again on the new master.",
+      "description": "Connection of the ORS to its SlapOS master. An empty field keeps the current value. If you change the master, this instance stays on the old master: request it again on the new master, with the confirmation.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -34,7 +34,7 @@
     },
     "network": {
       "title": "Network",
-      "description": "Network configuration. A change stays active only until the confirmation deadline: to keep it, copy the published network-hash into Confirmation and submit again.",
+      "description": "Network configuration of the ORS. A missing section keeps the current network configuration.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -50,7 +50,7 @@
         },
         "static-ipv6": {
           "title": "Static IPv6",
-          "description": "Used when the IPv6 mode is static. The address goes on the slapos IPv6 interface, and the partitions take their addresses from its prefix.",
+          "description": "Used when the IPv6 mode is static. The address goes on the network port of the ORS, and the partitions take their addresses from its prefix.",
           "type": "object",
           "additionalProperties": false,
           "properties": {
@@ -66,7 +66,7 @@
             },
             "mtu": {
               "title": "MTU",
-              "description": "MTU of the interface.",
+              "description": "MTU of the network port.",
               "type": "integer",
               "minimum": 1280,
               "maximum": 9000
@@ -100,29 +100,29 @@
               "default": []
             }
           }
-        },
-        "confirm-timeout-minutes": {
-          "title": "Confirmation timeout (minutes)",
-          "description": "Time to confirm a network change. Without a confirmation, the previous configuration comes back.",
-          "type": "integer",
-          "minimum": 2,
-          "maximum": 60,
-          "default": 10
-        },
-        "revision": {
-          "title": "Revision",
-          "description": "Increase this number to apply again a configuration that was rolled back.",
-          "type": "integer",
-          "minimum": 0,
-          "default": 0
-        },
-        "confirm": {
-          "title": "Confirmation",
-          "description": "Copy the published network-hash here to keep the pending network configuration.",
-          "type": "string",
-          "default": ""
         }
       }
+    },
+    "confirm-timeout-minutes": {
+      "title": "Confirmation timeout (minutes)",
+      "description": "Time to confirm a change of the network or of the SlapOS node. Without a confirmation, the previous configuration comes back.",
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 60,
+      "default": 10
+    },
+    "revision": {
+      "title": "Revision",
+      "description": "Increase this number to apply again a configuration that was rolled back.",
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "confirm": {
+      "title": "Confirmation",
+      "description": "Copy the published configuration-hash here to keep the pending configuration of the network and of the SlapOS node.",
+      "type": "string",
+      "default": ""
     },
     "monitor-interface-url": {
       "title": "Monitor Interface URL",

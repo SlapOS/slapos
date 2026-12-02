@@ -38,7 +38,7 @@ from slapos.slap.standalone import SlapOSNodeCommandError
 setUpModule, SlapOSInstanceTestCase = makeModuleSetUpAndTestCaseClass(
   pathlib.Path(__file__).parent.parent / 'software.cfg')
 
-NETWORK_HASH = 'abcdef012345'
+CONFIGURATION_HASH = 'abcdef012345'
 DEADLINE = 2000000000
 
 # The tests replace the ORS root API (/opt/ors-config) with this script. It
@@ -52,13 +52,18 @@ with open(os.path.join(d, 'calls.log'), 'a') as f:
   f.write(json.dumps([command, data]) + '\\n')
 if command == 'status':
   result = {
-    'ipv6-interface': 'enp2s0',
     'ipv6-mode': 're6st',
     're6stnet-is-active': 'active',
     're6stnet-is-enabled': 'enabled',
-    'interface-dict': {'enp2s0': {
-      'state': 'UP', 'mtu': 1500, 'address-list': ['192.0.2.2/24']}},
-    'default-route-list': ['default via 192.0.2.1 dev enp2s0'],
+    'port-dict': {
+      'enp2s0': {'carrier': True, 'mtu': 1500,
+                 'address-list': ['192.0.2.2/24', '2001:db8::2/64']},
+      'enp0s31f6': {'carrier': False, 'mtu': 1500, 'address-list': []},
+    },
+    'default-route-list': [
+      {'from': '', 'gateway': '192.0.2.1', 'dev': 'enp2s0'},
+      {'from': '2001:db8::/48', 'gateway': 'fe80::1', 'dev': 'enp2s0'},
+    ],
     'dns-server-list': ['192.0.2.53'],
     'slapos': {
       'master-url': 'https://slap.example.com/',
@@ -67,17 +72,18 @@ if command == 'status':
       'certificate-not-after': 'Jan  1 00:00:00 2036 GMT',
     },
   }
-elif command == 'network-apply':
+elif command == 'apply':
   request = json.loads(data)
   if request.get('revision') == 99:
-    print(json.dumps({'error': 're6st/slapos IPv6 is still on lo'}))
+    print(json.dumps({'error': 're6st and slapos still take the IPv6'
+      ' addresses from the loopback interface'}))
     sys.exit(1)
   status = 'committed' if request.get('confirm') == '%(hash)s' else 'pending'
   result = {'hash': '%(hash)s', 'status': status, 'warning-list': []}
   if status == 'pending':
     result['deadline'] = %(deadline)s
 else:
-  result = {'status': 'changed'}
+  sys.exit(2)
 print(json.dumps(result))
 '''
 
@@ -87,9 +93,9 @@ def setUpMockRootApi():
   mock = os.path.join(path, 'mock.py')
   with open(mock, 'w') as f:
     f.write(MOCK_ROOT_API % {
-      'python': sys.executable, 'hash': NETWORK_HASH, 'deadline': DEADLINE})
+      'python': sys.executable, 'hash': CONFIGURATION_HASH, 'deadline': DEADLINE})
   os.chmod(mock, 0o755)
-  for command in ('status', 'network-apply', 'slapos-apply'):
+  for command in ('status', 'apply'):
     os.symlink('mock.py', os.path.join(path, command))
   os.chmod(path, 0o755)
   return path
@@ -139,12 +145,15 @@ class TestStatusOnly(OrsConfigTestCase):
 
   def test_publish_status(self):
     connection = self.getConnectionParameterDict()
-    self.assertEqual(connection['network-status'], 'not-requested')
+    self.assertEqual(connection['configuration-status'], 'not-requested')
     self.assertEqual(connection['warning'], '')
-    self.assertEqual(connection['ipv6-interface'], 'enp2s0')
     self.assertEqual(connection['re6stnet'], 'active, enabled')
-    self.assertEqual(connection['interfaces'],
-      'enp2s0: UP, mtu 1500, 192.0.2.2/24')
+    self.assertEqual(connection['link'], 'up')
+    self.assertEqual(connection['addresses'], '192.0.2.2/24 2001:db8::2/64')
+    self.assertEqual(connection['default-routes'],
+      'default via 192.0.2.1\ndefault from 2001:db8::/48 via fe80::1')
+    # The ORS has one network port in use: no port name is published
+    self.assertNotIn('enp', json.dumps(connection))
     self.assertEqual(connection['dns-servers'], '192.0.2.53')
     self.assertEqual(connection['slapos-master-url'],
       'https://slap.example.com/')
@@ -169,32 +178,34 @@ class TestConfirmed(OrsConfigTestCase):
       'network': {
         'ipv6-mode': 'static',
         'static-ipv6': {'address': '2001:db8::2/56', 'gateway': 'fe80::1'},
-        'confirm': NETWORK_HASH,
       },
+      'confirm': CONFIGURATION_HASH,
     }
 
   def test_publish(self):
     connection = self.getConnectionParameterDict()
-    self.assertEqual(connection['network-status'], 'committed')
-    self.assertEqual(connection['network-hash'], NETWORK_HASH)
-    self.assertEqual(connection['network-confirm-deadline'], '')
+    self.assertEqual(connection['configuration-status'], 'committed')
+    self.assertEqual(connection['configuration-hash'], CONFIGURATION_HASH)
+    self.assertEqual(connection['confirm-deadline'], '')
     self.assertEqual(connection['warning'], '')
 
   def test_root_api_requests(self):
     call_dict = {}
     for command, data in self.getCallList():
       call_dict.setdefault(command, []).append(data)
-    self.assertEqual(json.loads(call_dict['slapos-apply'][-1]), {
+    # One request for the network and the slapos node
+    self.assertEqual(set(call_dict), {'apply', 'status'})
+    request = json.loads(call_dict['apply'][-1])
+    self.assertEqual(request['slapos'], {
       'master-url': 'https://slap.example.com/',
       'certificate': 'SECRET-CERTIFICATE',
       'key': 'SECRET-KEY',
     })
-    network = json.loads(call_dict['network-apply'][-1])
-    self.assertEqual(network['ipv6-mode'], 'static')
-    self.assertEqual(network['confirm'], NETWORK_HASH)
+    self.assertEqual(request['network']['ipv6-mode'], 'static')
+    self.assertEqual(request['confirm'], CONFIGURATION_HASH)
     # Defaults of the schema
-    self.assertEqual(network['confirm-timeout-minutes'], 10)
-    self.assertEqual(network['revision'], 0)
+    self.assertEqual(request['confirm-timeout-minutes'], 10)
+    self.assertEqual(request['revision'], 0)
 
   def test_bouture(self):
     with open(os.path.join(self.computer_partition_root_path,
@@ -206,7 +217,7 @@ class TestConfirmed(OrsConfigTestCase):
     # The secrets do not go to the local slapproxy
     self.assertEqual(config['slapos'], {
       'master-url': 'https://slap.example.com/'})
-    self.assertEqual(config['network']['confirm'], NETWORK_HASH)
+    self.assertEqual(config['confirm'], CONFIGURATION_HASH)
     self.assertNotIn('SECRET', json.dumps(bouture))
 
 
@@ -222,25 +233,25 @@ class TestPending(OrsConfigTestCase):
     self.assertIn('ors-config-attention-promise', str(e.exception))
     self.requestInstance(parameter_dict)
     connection = self.getConnectionParameterDict()
-    self.assertEqual(connection['network-status'], 'pending')
-    self.assertEqual(connection['network-hash'], NETWORK_HASH)
-    self.assertEqual(connection['network-confirm-deadline'],
+    self.assertEqual(connection['configuration-status'], 'pending')
+    self.assertEqual(connection['configuration-hash'], CONFIGURATION_HASH)
+    self.assertEqual(connection['confirm-deadline'],
       '2033-05-18 03:33:20 UTC')
-    self.assertIn('set the Confirmation parameter to %s' % NETWORK_HASH,
+    self.assertIn('set the Confirmation parameter to %s' % CONFIGURATION_HASH,
       connection['warning'])
 
-    parameter_dict['network']['confirm'] = NETWORK_HASH
+    parameter_dict['confirm'] = CONFIGURATION_HASH
     self.requestInstance(parameter_dict)
     self.waitForInstance()
     self.requestInstance(parameter_dict)
     connection = self.getConnectionParameterDict()
-    self.assertEqual(connection['network-status'], 'committed')
+    self.assertEqual(connection['configuration-status'], 'committed')
     self.assertEqual(connection['warning'], '')
 
   def test_root_api_error(self):
-    self.requestInstance({'network': {'ipv6-mode': 're6st', 'revision': 99}})
+    self.requestInstance({'network': {'ipv6-mode': 're6st'}, 'revision': 99})
     with self.assertRaises(SlapOSNodeCommandError) as e:
       self.slap.waitForInstance(max_retry=2)
-    self.assertIn('still on lo', str(e.exception))
+    self.assertIn('loopback interface', str(e.exception))
     self.requestInstance({})
     self.waitForInstance()
