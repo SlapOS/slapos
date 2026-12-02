@@ -33,6 +33,11 @@
         "cloned-playbook"
       ]
     },
+    "data-to-vm": {
+      "title": "Data to send to the VM, used for test-type=script-from-url.",
+      "description": "For example URL=https://deploy.erp5.net/erp5-standalone",
+      "type": "string"
+    },
     "script-to-test-url": {
       "title": "Optional URL of script to test, used for test-type=script-from-url.",
       "description": "Optional URL of script to test, which will be injected into the VM.\nThis parameter will NOT use local git clone of [slapos-package] part, it will test fully provided script.",
@@ -46,7 +51,6 @@
   },
   "required": [
     "image-to-test-url",
-    "image-to-test-md5sum",
-    "test-type"
+    "image-to-test-md5sum"
   ]
 }

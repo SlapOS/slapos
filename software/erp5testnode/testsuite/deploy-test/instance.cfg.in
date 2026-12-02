@@ -33,9 +33,15 @@ context =
     key slapparameter_dict slap-configuration:configuration
     key partition_ipv4 slap-configuration:ipv4
 
+[slap-configuration]
+jsonschema = ${deploy-test-software.json:location}
+
 [switch_softwaretype]
 default = $${:deploy-test}
 deploy-test = dynamic-template-deploy-test:output
+# The deploy test requests the KVM with this software type. KVM maps its
+# own template to "default", which is the deploy test here.
+kvm = dynamic-template-kvm:output
 
 [dynamic-template-deploy-test]
 recipe = slapos.recipe.template:jinja2
