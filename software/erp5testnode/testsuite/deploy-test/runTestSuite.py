@@ -12,6 +12,9 @@ import json
 
 SLEEP_TIME = 15
 TRY_AMOUNT = 3600
+# The frontend in the VM serves the site on this domain: sslip.io resolves
+# it to 10.0.2.15, the address of the VM in the KVM network.
+TEST_ACCESS_DOMAIN = '10.0.2.15.sslip.io'
 
 
 def waitForSite(partition_path):
@@ -147,6 +150,11 @@ def main():
       '--python_interpreter',
       help="Path to python interpreter used to run the test suite"
   )
+  parser.add_argument(
+      '--nss_wrapper',
+      help="Path to libnss_wrapper.so, used to resolve the test domain to "
+           "the IPv4 of the partition"
+  )
 
   args = parser.parse_args()
 
@@ -165,10 +173,20 @@ def main():
   access_url_http = None
   access_url_https = None
   if args.partition_ipv4:
-    access_url_http = 'http://%s:10080' % (args.partition_ipv4,)
-    access_url_https = 'https://%s:10443' % (args.partition_ipv4,)
+    # The KVM forwards the ports 10080 and 10443 of the partition IPv4 to
+    # the ports 80 and 443 of the VM. The tests access the site with the
+    # domain served by the frontend, and nss_wrapper resolves this domain
+    # to the partition IPv4 in the processes of the tests.
+    access_url_http = 'http://%s:10080' % (TEST_ACCESS_DOMAIN,)
+    access_url_https = 'https://%s:10443' % (TEST_ACCESS_DOMAIN,)
     os.environ['TEST_ACCESS_URL_HTTP'] = access_url_http
     os.environ['TEST_ACCESS_URL_HTTPS'] = access_url_https
+    hosts_file = tempfile.NamedTemporaryFile(mode='w', suffix='-hosts')
+    hosts_file.write('%s %s\n' % (args.partition_ipv4, TEST_ACCESS_DOMAIN))
+    hosts_file.flush()
+    os.environ['NSS_WRAPPER_HOSTS'] = hosts_file.name
+    os.environ['LD_PRELOAD'] = ' '.join(filter(None, (
+        os.environ.get('LD_PRELOAD'), args.nss_wrapper)))
   distributor = taskdistribution.TaskDistributor(
       args.master_url,
       logger=logger)
