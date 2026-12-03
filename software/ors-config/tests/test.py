@@ -70,6 +70,7 @@ if command == 'status':
       'computer-id': 'COMP-1',
       'certificate-subject': 'CN=CERTLOGIN-1-COMP-1',
       'certificate-not-after': 'Jan  1 00:00:00 2036 GMT',
+      'ca-certificate-subject-list': ['CN=Private Root CA'],
     },
   }
 elif command == 'apply':
@@ -158,6 +159,7 @@ class TestStatusOnly(OrsConfigTestCase):
     self.assertEqual(connection['slapos-master-url'],
       'https://slap.example.com/')
     self.assertEqual(connection['slapos-computer-id'], 'COMP-1')
+    self.assertEqual(connection['slapos-ca-certificates'], 'CN=Private Root CA')
     self.assertIn('monitor-setup-url', connection)
 
   def test_only_status_is_called(self):
@@ -174,6 +176,7 @@ class TestConfirmed(OrsConfigTestCase):
         'master-url': 'https://slap.example.com/',
         'certificate': 'SECRET-CERTIFICATE',
         'key': 'SECRET-KEY',
+        'ca-certificate': 'PUBLIC-ROOT-CA',
       },
       'network': {
         'ipv6-mode': 'static',
@@ -200,6 +203,7 @@ class TestConfirmed(OrsConfigTestCase):
       'master-url': 'https://slap.example.com/',
       'certificate': 'SECRET-CERTIFICATE',
       'key': 'SECRET-KEY',
+      'ca-certificate': 'PUBLIC-ROOT-CA',
     })
     self.assertEqual(request['network']['ipv6-mode'], 'static')
     self.assertEqual(request['confirm'], CONFIGURATION_HASH)
@@ -215,8 +219,10 @@ class TestConfirmed(OrsConfigTestCase):
     self.assertEqual(bouture['shared-list'], [])
     config = json.loads(bouture['config']['_'])
     # The secrets do not go to the local slapproxy
+    # The root CA certificates are public: the local slapproxy gets them
     self.assertEqual(config['slapos'], {
-      'master-url': 'https://slap.example.com/'})
+      'master-url': 'https://slap.example.com/',
+      'ca-certificate': 'PUBLIC-ROOT-CA'})
     self.assertEqual(config['confirm'], CONFIGURATION_HASH)
     self.assertNotIn('SECRET', json.dumps(bouture))
 

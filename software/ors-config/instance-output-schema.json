@@ -60,6 +60,11 @@
       "title": "Computer certificate",
       "description": "Subject and expiry date.",
       "type": "string"
+    },
+    "slapos-ca-certificates": {
+      "title": "Root CA certificates",
+      "description": "Subjects of the private root CA certificates in the certificate store of the system.",
+      "type": "string"
     }
   }
 }

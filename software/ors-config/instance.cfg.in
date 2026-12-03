@@ -58,6 +58,7 @@ dns-servers = ${ors-config:dns-servers}
 slapos-master-url = ${ors-config:slapos-master-url}
 slapos-computer-id = ${ors-config:slapos-computer-id}
 slapos-certificate = ${ors-config:slapos-certificate}
+slapos-ca-certificates = ${ors-config:slapos-ca-certificates}
 
 # The monitor frontend is not reachable when the ORS is offline
 [check-monitor-password-promise]
@@ -86,7 +87,8 @@ init =
   import copy, json, os, tempfile
   config = copy.deepcopy(options['slap-configuration'])
   # Do not copy the secrets to the local slapproxy: an empty value keeps the
-  # current certificate and key.
+  # current certificate and key. The root CA certificates are public: copy
+  # them.
   slapos = config.get('slapos')
   if isinstance(slapos, dict):
     slapos.pop('certificate', None)

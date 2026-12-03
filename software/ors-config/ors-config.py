@@ -45,8 +45,10 @@ request = {}
 network = configuration.get('network')
 if network is not None:
   request['network'] = network
-slapos = configuration.get('slapos') or {}
-if any(slapos.values()):
+slapos = configuration.get('slapos')
+if slapos is not None:
+  # An empty master URL, certificate or key keeps the current value. An empty
+  # ca-certificate removes the private root CA certificates.
   request['slapos'] = slapos
 
 attention_list = []
@@ -97,6 +99,8 @@ options['slapos-computer-id'] = slapos_status['computer-id']
 options['slapos-certificate'] = '%s, expires %s' % (
   slapos_status.get('certificate-subject', '?'),
   slapos_status.get('certificate-not-after', '?'))
+options['slapos-ca-certificates'] = '\n'.join(
+  slapos_status.get('ca-certificate-subject-list', []))
 
 os.makedirs(os.path.dirname(options['attention-file']), exist_ok=True)
 with open(options['attention-file'], 'w') as f:

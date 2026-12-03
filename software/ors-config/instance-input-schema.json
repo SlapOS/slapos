@@ -6,7 +6,7 @@
   "properties": {
     "slapos": {
       "title": "SlapOS node",
-      "description": "Connection of the ORS to its SlapOS master. An empty field keeps the current value. If you change the master, this instance stays on the old master: request it again on the new master, with the confirmation.",
+      "description": "Connection of the ORS to its SlapOS master. An empty master URL, certificate or key keeps the current value. If you change the master, this instance stays on the old master: request it again on the new master, with the confirmation.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -26,6 +26,13 @@
         "key": {
           "title": "Computer key",
           "description": "PEM private key of the computer certificate.",
+          "type": "string",
+          "textarea": true,
+          "default": ""
+        },
+        "ca-certificate": {
+          "title": "Root CA certificates",
+          "description": "PEM root CA certificates of a private deployment, at most 10. The ORS adds them to the certificate store of the system, used by the slapos node and by the services and promises of the partitions. Empty: no private root CA.",
           "type": "string",
           "textarea": true,
           "default": ""

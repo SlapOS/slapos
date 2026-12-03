@@ -30,9 +30,18 @@ changes nothing and shows the state of the ORS.
 | `master-url` | URL of the SlapOS master |
 | `certificate` | PEM certificate of the computer. Its common name ends with `COMP-NNNN` |
 | `key` | PEM private key of the certificate |
+| `ca-certificate` | PEM root CA certificates of a private deployment, at most 10 |
 
-An empty field keeps the current value. The certificate and the key do not go
-to `bouture.json`, so the local slapproxy does not get them.
+An empty `master-url`, `certificate` or `key` keeps the current value. The
+certificate and the key do not go to `bouture.json`, so the local slapproxy
+does not get them.
+
+`ca-certificate` gives the full list of private root CA certificates: an empty
+value removes them. The ORS adds them to the certificate store of the system.
+The ors playbook makes the slapos node use this store, and the slapos node gives
+it to the services and promises of the partitions (for example a promise that
+checks a frontend of the private deployment). The root CA certificates go to
+`bouture.json`.
 
 If you change the master, this instance stays on the old master. Request it
 again on the new master, with the confirmation.
@@ -91,8 +100,8 @@ committed at once.
 
 `configuration-status`, `configuration-hash`, `confirm-deadline`, `warning`,
 `ipv6-mode`, `re6stnet`, `link`, `addresses`, `default-routes`, `dns-servers`,
-`slapos-master-url`, `slapos-computer-id`, `slapos-certificate`, and the
-monitor parameters.
+`slapos-master-url`, `slapos-computer-id`, `slapos-certificate`,
+`slapos-ca-certificates`, and the monitor parameters.
 
 The ORS uses one network port, so the published parameters do not show port
 names.
