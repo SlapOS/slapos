@@ -994,6 +994,8 @@ def ors_radio(config, publish, shared_list):
                         'sqn':      config['sim']['sqn'],
                         'sim_algo': config['sim']['sim_algo'],
             }
+            if 'redcap' in config['cell1']:
+                sim_params['redcap'] = config['cell1']['redcap']
             if 'opc' in config['sim']:
                 sim_params['opc'] = config['sim']['opc']
             shared_list.append({

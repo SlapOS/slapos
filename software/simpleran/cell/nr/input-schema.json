@@ -18,6 +18,12 @@
       "$ref": "../../cell/common.json#/$defs/cell_type",
       "const": "nr"
     },
+    "enable_redcap": {
+      "title": "Enable RedCap",
+      "description": "Allow RedCap (Rel-17) and eRedCap (Rel-18) UEs to connect to the cell. If the bandwidth is more than 20 MHz, a 20 MHz bandwidth part is added for RedCap UEs, and other UEs keep the full bandwidth.",
+      "type": "boolean",
+      "default": false
+    },
     "tdd_ul_dl_config": {
       "title": "TDD Configuration",
       "description": "Define the TDD UL/DL configuration.",
