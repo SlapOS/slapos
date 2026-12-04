@@ -28,9 +28,12 @@
 import dns.edns
 import dns.message
 import dns.query
+import glob
 import http.client
 import os
+import re
 import requests
+import subprocess
 import unittest
 import urllib
 
@@ -125,6 +128,20 @@ class ServicesTestCase(PowerDNSTestCase):
       expected_process_name = name.format(hash=h)
 
       self.assertIn(expected_process_name, process_names)
+
+  def test_backend_modules(self):
+    wrapper, = glob.glob(os.path.join(
+      self.slap._instance_root, self.getPartitionId('ns1'),
+      'etc', 'service', 'pdns*'))
+    with open(wrapper) as f:
+      pdns_server = re.search(r"(/[^\s'\"]+/pdns_server)", f.read()).group(1)
+    # pdns_server exits with 99 after listing the modules
+    module_list = subprocess.run(
+      [pdns_server, '--list-modules'], stdout=subprocess.PIPE,
+      stderr=subprocess.STDOUT, universal_newlines=True).stdout
+    # geoip serves the GeoDNS type, gsqlite3 the writable dcv zone
+    for module in ('geoip', 'gsqlite3'):
+      self.assertIn(module, module_list)
 
 
 class TestMonitorAccess(PowerDNSTestCase):
