@@ -156,7 +156,10 @@ NR_TDD_CONFIG_MAP = {
 }
 
 self.error = False
-options['sdr100'] = "0"
+if options['software'].startswith('software-ors'):
+    options['sdr100'] = "0"
+else:
+    options['sdr100'] = "1"
 
 # Get serial number of this ORS
 sn = 0
