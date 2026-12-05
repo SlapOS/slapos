@@ -1,6 +1,11 @@
 Changelog
 =========
 
+Version 1.0.533 (2026-12-05)
+-------------
+
+* Add RedCap and eRedCap support
+
 Version 1.0.530 (2026-11-23)
 -------------
 
