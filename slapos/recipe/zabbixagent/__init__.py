@@ -27,12 +27,22 @@
 from slapos.recipe.librecipe import BaseSlapRecipe
 import binascii
 import os
-import pkg_resources
 import pprint
 import hashlib
 import sys
 import zc.buildout
 import zc.recipe.egg
+
+if sys.version_info[0] < 3:
+  import pkg_resources
+
+  def _resource_string(package, resource_name):
+    return pkg_resources.resource_string(package, resource_name)
+else:
+  from importlib.resources import files as _resource_files
+
+  def _resource_string(package, resource_name):
+    return _resource_files(package).joinpath(resource_name).read_text()
 
 class Recipe(BaseSlapRecipe):
   def installLogrotate(self):
@@ -53,7 +63,7 @@ class Recipe(BaseSlapRecipe):
   def registerLogRotation(self, name, log_file_list):
     """Register new log rotation requirement"""
     open(os.path.join(self.logrotate_d, name), 'w').write(
-        pkg_resources.resource_string(__name__, 'template/logrotate_entry.in')%
+        _resource_string(__name__, 'template/logrotate_entry.in')%
           dict(file_list=' '.join(['"'+q+'"' for q in log_file_list]),
           olddir=self.logrotate_backup))
 
@@ -94,7 +104,7 @@ class Recipe(BaseSlapRecipe):
 
     zabbix_agentd_path = self.createConfigurationFile(
       "zabbix_agentd.conf",
-      pkg_resources.resource_string(
+      _resource_string(
         __name__, 'template/zabbix_agentd.conf.in') % zabbix_agentd_conf)
 
     self.path_list.append(zabbix_agentd_path)
