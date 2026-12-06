@@ -24,7 +24,7 @@
 # Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #
 ##############################################################################
-from setuptools import setup, find_packages
+from setuptools import setup, find_namespace_packages
 import glob
 import os
 
@@ -59,8 +59,7 @@ setup(name=name,
       url="https://lab.nexedi.com/nexedi/slapos",
       keywords='slapos recipe',
       license='GPLv3',
-      namespace_packages=['slapos', 'slapos.recipe'],
-      packages=find_packages(),
+      packages=find_namespace_packages(include=['slapos', 'slapos.*']),
       include_package_data=True,
       install_requires=[
         'jsonschema',
