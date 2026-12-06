@@ -17,3 +17,6 @@ TEST_KNOWN_HOSTS
 node_modules
 update-release.sh
 .claude/
+# Generated on Python 2 when setup.py is loaded
+/slapos/__init__.py
+/slapos/recipe/__init__.py

@@ -24,9 +24,16 @@
 # Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #
 ##############################################################################
-from setuptools import setup, find_namespace_packages
+from setuptools import setup
 import glob
 import os
+import sys
+
+if sys.version_info[0] < 3:
+    from setuptools import PEP420PackageFinder
+    find_namespace_packages = PEP420PackageFinder.find
+else:
+    from setuptools import find_namespace_packages
 
 version = '1.0.533'
 name = 'slapos.cookbook'
@@ -34,6 +41,14 @@ long_description = open("README.rst").read()
 
 for f in sorted(glob.glob(os.path.join('slapos', 'recipe', 'README.*.rst'))):
   long_description += '\n' + open(f).read() + '\n'
+
+packages = find_namespace_packages(include=['slapos', 'slapos.*'])
+if sys.version_info[0] < 3:
+    here = os.path.dirname(os.path.abspath(__file__))
+    for pkg in packages:
+        init = os.path.join(here, *(pkg.split('.') + ['__init__.py']))
+        if not os.path.exists(init):
+            open(init, 'w').write("__import__('pkg_resources').declare_namespace(__name__)\n")
 
 extras_require = {
     'test': (
@@ -59,7 +74,7 @@ setup(name=name,
       url="https://lab.nexedi.com/nexedi/slapos",
       keywords='slapos recipe',
       license='GPLv3',
-      packages=find_namespace_packages(include=['slapos', 'slapos.*']),
+      packages=packages,
       include_package_data=True,
       install_requires=[
         'jsonschema',
