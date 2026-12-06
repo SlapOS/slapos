@@ -40,7 +40,17 @@ from six.moves import map
 from six.moves.urllib.parse import urlunparse
 
 
-import pkg_resources
+if sys.version_info[0] < 3:
+  import pkg_resources
+
+  def _resource_filename(package, resource_name):
+    return pkg_resources.resource_filename(package, resource_name)
+else:
+  from importlib.resources import files as _resource_files
+
+  def _resource_filename(package, resource_name):
+    return str(_resource_files(package).joinpath(resource_name))
+
 from zc.buildout import easy_install, UserError
 from zc.recipe.egg import Egg
 
@@ -209,8 +219,7 @@ class GenericBaseRecipe(object):
     caller = inspect.stack()[1]
     caller_frame = caller[0]
     name = caller_frame.f_globals['__name__']
-    return pkg_resources.resource_filename(name,
-        'template/%s' % template_name)
+    return _resource_filename(name, 'template/%s' % template_name)
 
   def generatePassword(self, len_=32):
     # TODO: Consider having generate.password recipe inherit this class,
