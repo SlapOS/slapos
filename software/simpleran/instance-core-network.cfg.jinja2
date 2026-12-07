@@ -155,8 +155,6 @@ amarisoft-service = lte{{ name }}
 service-name = Core Network
 ws-url = ws://{{ slapparameter_dict[name + '_com_url'] }}
 ws-password = ${ws-{{ name }}-websocket-password:passwd}
-mock = {{ amarisoft['mock'] }}
-rm-tmp-lte = sudo -n {{ amarisoft['script_dir'] }}/rm-tmp-lte {{ name }}
 {%- if slapparameter_dict.get('error') %}
 error = {{ slapparameter_dict.get('error') }}
 {%- endif %}

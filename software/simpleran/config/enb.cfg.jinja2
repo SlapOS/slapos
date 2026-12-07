@@ -998,6 +998,9 @@
             duration: 1,
           },
 {%-     endif %}
+{%-     if 'coreset0_index' in cell and ru.ru_type != "sunwave" %}
+          coreset0_index: {{ cell.coreset0_index }},
+{%-     endif %}
 {%-     if 'n_rb_coreset0' in cell.get('latency_parameter', {}) %}
           n_rb_coreset0: {{ cell.latency_parameter.n_rb_coreset0 }},
 {%-     endif %}
@@ -1083,7 +1086,7 @@
           {
             bwp_id: 1,
             dl_bwp_access: "redcap_only",
-            dl_bwp_rb_start: 0,
+            dl_bwp_rb_start: {{ cell.get('redcap_bwp_rb_start', 0) }},
             dl_bwp_l_crb: {{ redcap_n_rb }},
             pdcch: {
               dedicated_coreset: {},
@@ -1098,7 +1101,8 @@
           {
             bwp_id: 1,
             ul_bwp_access: "redcap_only",
-            ul_bwp_rb_start: 0,
+{#-         The DL and UL BWPs of a TDD cell have the same center frequency #}
+            ul_bwp_rb_start: {{ cell.get('redcap_bwp_rb_start', 0) if tdd else 0 }},
             ul_bwp_l_crb: {{ redcap_n_rb }},
             pucch: {
             },

@@ -155,6 +155,15 @@ NR_TDD_CONFIG_MAP = {
     },
 }
 
+# Number of resource blocks of a NR FR1 carrier for each subcarrier spacing
+# and bandwidth in MHz (3GPP TS 38.104 Table 5.3.2-1)
+NR_N_RB = {
+    15: {5: 25, 10: 52, 15: 79, 20: 106, 25: 133, 30: 160, 35: 188, 40: 216,
+         45: 242, 50: 270},
+    30: {5: 11, 10: 24, 15: 38, 20: 51, 25: 65, 30: 78, 35: 92, 40: 106,
+         45: 119, 50: 133, 60: 162, 70: 189, 80: 217, 90: 245, 100: 273},
+}
+
 self.error = False
 if options['software'].startswith('software-ors'):
     options['sdr100'] = "0"
@@ -412,7 +421,7 @@ def ors_radio(config, publish, shared_list):
         # Convert frequency to nearest DL NR ARFCN
         dl_nr_arfcn = nrarfcn.nrarfcn(dl_frequency, nearby=True)
         # Get Raster table from NR ARFCN module
-        table = tables.applicable_nrarfcn_fr1.table_applicable_nrarfcn_fr1()
+        table = tables.get_table('applicable_nrarfcn_fr1')
         valid_band = False
         for row in table.data:
             if table.get_cell(row, 'band') == f'n{band}':
@@ -423,6 +432,47 @@ def ors_radio(config, publish, shared_list):
             return
         # Choose nearest dl_nr_arfcn on raster
         return dl_first + int(round((dl_nr_arfcn - dl_first) / dl_step)) * dl_step
+
+    def coreset0_rb(band, scs, index):
+        # Number of resource blocks of CORESET#0, and its offset in resource
+        # blocks below the SSB (3GPP TS 38.213 section 13 tables of xlte)
+        if scs == 15:
+            table = nrarfcn._coreset0_15_15
+        elif band in nrarfcn._bands_coreset0_40mhz:
+            table = nrarfcn._coreset0_30_30_40mhz
+        else:
+            table = nrarfcn._coreset0_30_30
+        n_rb_coreset0, _, offset = table[index]
+        return n_rb_coreset0, offset
+
+    def redcap_bwp_rb_start(c):
+        # First resource block of the RedCap BWP. The BWP contains CORESET#0,
+        # and the SSB if possible. It starts at the first resource block of
+        # CORESET#0 if possible, like the initial BWP that CORESET#0 defines:
+        # some UEs do not decode the PDSCH with other BWP positions
+        scs = config[c]['subcarrier_spacing']
+        n_rb = NR_N_RB[scs][config[c]['nr_bandwidth']]
+        # Same BWP size as config/enb.cfg.jinja2: 20 MHz
+        l_crb = 106 if scs == 15 else 51
+        n_rb_coreset0, offset = coreset0_rb(config[c]['nr_band'], scs, config[c]['coreset0_index'])
+        def khz(nr_arfcn):
+            return round(nrarfcn.frequency(nr_arfcn) * 1000)
+        # Point A is the center of subcarrier 0 of CRB 0. The DL NR ARFCN is
+        # at subcarrier 6 * n_rb, and the SSB NR ARFCN at SSB subcarrier 120
+        point_a = khz(config[c]['dl_nr_arfcn']) - 6 * n_rb * scs
+        ssb_first = khz(config[c]['ssb_nr_arfcn']) - 120 * scs - point_a
+        ssb_start = ssb_first // (12 * scs)
+        ssb_end = (ssb_first + 239 * scs) // (12 * scs) + 1
+        # The CORESET#0 offset is relative to the CRB that contains the first SSB subcarrier
+        coreset0_start = ssb_start - offset
+        coreset0_end = coreset0_start + n_rb_coreset0
+        lo = max(0, coreset0_end - l_crb)
+        hi = min(coreset0_start, n_rb - l_crb)
+        if lo > hi:
+            raise ValueError(f'CORESET#0 ({n_rb_coreset0} RB) does not fit in the RedCap BWP ({l_crb} RB)')
+        if max(lo, ssb_end - l_crb) <= min(hi, ssb_start):
+            hi = min(hi, ssb_start)
+        return hi
 
     # RF parameters (frequency, band, arfcn...)
     def configure_rf_parameters(i):
@@ -492,34 +542,20 @@ def ors_radio(config, publish, shared_list):
         # Bandwidth
         if config[c]['cell_type'] == 'gNB':
             if config[c]['nr_bandwidth_ul'] != config[c]['nr_bandwidth']:
-                if config[c]['subcarrier_spacing'] == 15:
-                    n_rb_map = {
-                        5 : 25,
-                        10: 52,
-                        15: 79,
-                        20: 106,
-                        25: 133,
-                        30: 160,
-                        35: 188,
-                        40: 216,
-                        45: 242,
-                        50: 270,
-                    }
-                else:
-                    n_rb_map = {
-                        5 : 11,
-                        10: 24,
-                        15: 38,
-                        20: 51,
-                        25: 65,
-                        30: 78,
-                        35: 92,
-                        40: 106,
-                        45: 119,
-                        50: 133,
-                    }
+                n_rb_map = NR_N_RB[config[c]['subcarrier_spacing']]
                 config[c]['n_rb_ul'] = n_rb_map[config[c]['nr_bandwidth_ul']]
                 config[c]['n_rb_dl'] = n_rb_map[config[c]['nr_bandwidth']]
+
+            # SSB and CORESET#0: use the values that lteenb selects when the
+            # configuration does not set them
+            if 'ssb_nr_arfcn' not in config[c]:
+                bandwidth = config[c]['nr_bandwidth']
+                scs = config[c]['subcarrier_spacing']
+                try:
+                    config[c]['ssb_nr_arfcn'], _ = nrarfcn.dl2ssb(dl_arfcn, band, bandwidth, scs)
+                    config[c]['coreset0_index'] = nrarfcn.coreset0_index(dl_arfcn, band, bandwidth, scs)
+                except KeyError as e:
+                    raise ValueError(str(e).strip("'"))
         elif config[c]['cell_type'] == 'eNB':
             if config[c]['bandwidth_ul'] != config[c]['bandwidth']:
                 n_rb_map = {
@@ -547,8 +583,7 @@ def ors_radio(config, publish, shared_list):
             publish['radio'].setdefault('bandwidth', {})[c] = f"{config[c]['nr_bandwidth']} MHz"
             if sr_type in ['enb', 'gnb', 'enb-gnb']:
                 publish['radio'].setdefault('ssb-pos-bitmap', {})[c] = config[c]['ssb_pos_bitmap']
-            # This will get updated by amarisoft-wrapper.py
-            publish['radio'].setdefault('ssb-nr-arfcn', {})[c] = '__SSB_NR_ARFCN__'
+            publish['radio'].setdefault('ssb-nr-arfcn', {})[c] = config[c]['ssb_nr_arfcn']
         elif config[c]['cell_type'] in ['eNB', 'NB']:
             publish['radio'].setdefault('dl-earfcn', {})[c] = dl_arfcn
             publish['radio'].setdefault('ul-earfcn', {})[c] = ul_arfcn
@@ -636,15 +671,13 @@ def ors_radio(config, publish, shared_list):
                 cid_len = 36 - config['gnb_id_bits']
                 nr_cell_id = global_id(config['gnb_id'], config[c]['cell_id'], cid_len)
                 publish['id']['nr-cell-id'][c] = publish_hex(nr_cell_id)
-                # CELLx_SSB_NR_ARFCN will get replaced in amarisoft-wrapper.py after we get ssb_nr_arfcn
-                # from lteenb
                 publish['id']['handover-json-export'][c] = json.dumps({
                     'name': hostname,
                     'nr_cell_id': nr_cell_id,
                     'gnb_id_bits': config['gnb_id_bits'],
                     'dl_nr_arfcn': dl_arfcn,
                     'nr_band': band,
-                    'ssb_nr_arfcn': f'CELL{i}__SSB_NR_ARFCN__',
+                    'ssb_nr_arfcn': config[c]['ssb_nr_arfcn'],
                     'ul_nr_arfcn': ul_arfcn,
                     'pci': config[c]['pci'],
                     'tac': config['plmn_list_5g'][0]['tac'],
@@ -683,6 +716,16 @@ def ors_radio(config, publish, shared_list):
                     if param in ['index', 'pattern1', 'pattern2']:
                         continue
                     config[c].setdefault(param, nr_tdd_config[param])
+
+            # The CORESET#0 parameters of latency_parameter replace coreset0_index
+            latency_parameter = config[c].get('latency_parameter', {})
+            if 'n_rb_coreset0' in latency_parameter or 'n_symb_coreset0' in latency_parameter:
+                config[c].pop('coreset0_index', None)
+
+            # RedCap UEs use a 20 MHz BWP of a wider cell: it must contain CORESET#0
+            if config[c].get('enable_redcap') and config[c]['nr_bandwidth'] > 20 and \
+              'coreset0_index' in config[c]:
+                config[c]['redcap_bwp_rb_start'] = redcap_bwp_rb_start(c)
 
     def configure_cpu():
         if options['sbc-model'] == 'LE-37SU7':

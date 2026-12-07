@@ -133,6 +133,9 @@
               "ssb_nr_arfcn": {
                 "$ref": "peer/cell/nr/input-schema.json#/properties/ssb_nr_arfcn"
               },
+              "bandwidth": {
+                "$ref": "peer/cell/nr/input-schema.json#/properties/bandwidth"
+              },
               "ul_nr_arfcn": {
                 "$ref": "peer/cell/nr/input-schema.json#/properties/ul_nr_arfcn"
               },

@@ -1,4 +1,4 @@
-import asyncio, hashlib, hmac, json, os, shutil, string, subprocess, sys, textwrap, time, websockets
+import asyncio, hashlib, hmac, json, os, shutil, string, subprocess, sys, textwrap, websockets
 import xbuildout
 from slapos.recipe.librecipe import GenericBaseRecipe, generateHashFromFiles
 
@@ -25,16 +25,6 @@ async def websocket_check(uri, password):
         return True
     return False
 
-async def websocket_get_ssb(uri, password):
-    async with websockets.connect(uri, origin='simpleran-sr', open_timeout=1) as websocket:
-        await websocket_connect(websocket, password)
-        try:
-            await websocket.send(f'{{"message":"config_get"}}')
-            nr_cells = json.loads(await websocket.recv())['nr_cells']
-            return [nr_cells[k]['ssb_nr_arfcn'] for k in nr_cells]
-        except KeyError:
-            return []
-
 async def websocket_quit(uri, password, ignore_error=False):
     try:
         async with websockets.connect(uri, origin='simpleran-sr', open_timeout=1) as websocket:
@@ -46,26 +36,6 @@ async def websocket_quit(uri, password, ignore_error=False):
             TimeoutError) as e:
         if not ignore_error:
             raise e
-
-def get_ssb():
-    ssb_list = [0, 0]
-    for i in range(5):
-        try:
-            ssb_list = asyncio.run(websocket_get_ssb(options['ws-url'], options['ws-password']))
-        except ConnectionRefusedError as e:
-            time.sleep(0.1)
-            continue
-        break
-    print(f'SSB NR ARFCN list: {", ".join(map(str, ssb_list))}')
-    return ssb_list
-
-def publish_ssb(publish, ssb_list):
-    # Publish ssb-nr-arfcn
-    publish['RADIO.ssb-nr-arfcn'] = ' / '.join(map(str, ssb_list))
-    if 'ID.handover-json-export' in publish:
-        for i in range(len(ssb_list)):
-            publish['ID.handover-json-export'] = \
-              publish['ID.handover-json-export'].replace(f'CELL{i}__SSB_NR_ARFCN__', str(ssb_list[i]))
 
 def hash_file_list(file_list):
     h = hashlib.sha256()
@@ -141,8 +111,8 @@ else:
             buildout_service = os.path.join(options['bin-directory'], path)
             break
     for path in os.listdir(options['service-directory']):
-        if path.startswith('lteenb-service-'):
-            print(f"lteenb service path = {repr(path)}")
+        if path.startswith(f'{amarisoft_service}-service-'):
+            print(f"{amarisoft_service} service path = {repr(path)}")
             if hash_file_list([os.path.join(options['service-directory'], path)]) == \
               hash_file_list([buildout_service]):
                 print(f"no update nedeed")
@@ -190,7 +160,7 @@ else:
                 shutil.copyfile(path, os.path.join(options['running-config-directory'], filename))
             # Remove previous installed services
             for path in os.listdir(options['service-directory']):
-                if path.startswith('lteenb-service-'):
+                if path.startswith(f'{amarisoft_service}-service-'):
                     os.remove(os.path.join(options['service-directory'], path))
             # Install new service
             for path in os.listdir(options['bin-directory']):
@@ -206,42 +176,10 @@ else:
                     reason = f'{new_service} is missing'
                 elif update_service_needed:
                     reason = f'service needs updating'
-                print(f'{reason}, restarting lteenb')
+                print(f'{reason}, restarting {amarisoft_service}')
 
                 # Kill previous amarisoft service
                 asyncio.run(websocket_quit(options['ws-url'], options['ws-password'], ignore_error=True))
-
-                if amarisoft_service == 'lteenb':
-                    # Start lteenb with dummy driver to get SSB NR ARFCN
-                    while True:
-                        # Retry to kill previous amarisoft service in case it did not succeed before
-                        asyncio.run(websocket_quit(options['ws-url'], options['ws-password'], ignore_error=True))
-
-                        proc = subprocess.Popen([amarisoft_binary, '-n', options['amarisoft-config-file']],
-                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        # If previous lteenb has not yet quit, dummy lteenb will fail immediatly
-                        # We sleep and retry if that is the case to wait for lteenb to quit
-                        try:
-                            proc.communicate(timeout=1)
-                        except subprocess.TimeoutExpired:
-                            break
-                        time.sleep(0.5)
-                        # Delete /tmp/.lteenb lock file as it may be blocking lteenb -n to run
-                        if not options['mock']:
-                            subprocess.run(
-                              options['rm-tmp-lte'].split(' '),
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                              check=False)
-                    ssb_list = get_ssb()
-                    # Kill dummy lteenb
-                    asyncio.run(websocket_quit(options['ws-url'], options['ws-password']))
-                    try:
-                        proc.communicate(timeout=1)
-                    except subprocess.TimeoutExpired:
-                        proc.kill()
-                        proc.communicate()
-                    # Publish ssb-nr-arfcn
-                    publish_ssb(publish, ssb_list)
 
                 with open(options['hash-output-file'], 'w+') as f:
                     f.write(new_hash)
@@ -251,13 +189,6 @@ else:
             publish['0-INFO.state'] = f'{service_name} is currently running with the current configuration'
         else:
             publish['0-INFO.state'] = f'{service_name} is not currently running, please check the monitor app in order to debug'
-
-    # Check if there are SSB NR ARFCN values to replace
-    # Ensures SSB NR ARFCN is always published if something went wrong previously
-    if '__SSB_NR_ARFCN__' in publish.get('RADIO.ssb-nr-arfcn', '') or \
-     '__SSB_NR_ARFCN__' in publish.get('ID.handover-json-export', ''):
-        ssb_list = get_ssb()
-        publish_ssb(publish, ssb_list)
 
 if amarisoft_service != "lteims":
     PUBLISH_BUILDOUT= textwrap.dedent("""\
