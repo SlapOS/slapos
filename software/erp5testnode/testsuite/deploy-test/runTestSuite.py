@@ -113,6 +113,43 @@ def waitForSite(partition_path):
   return status_dict
 
 
+class UnitTestSuite(testsuite.TestSuite):
+  """Run "python -m unittest discover -v" in the directories of
+  egg_test_path_dict, keyed by the name displayed in the test result.
+
+  It replaces EggTestSuite, which erp5.util does not provide anymore.
+  """
+  def getTestList(self):
+    return list(self.egg_test_path_dict)
+
+  def run(self, test):
+    print(test)
+    try:
+      status_dict = self.spawn(
+          self.python_interpreter, '-m', 'unittest', 'discover', '-v',
+          cwd=self.egg_test_path_dict[test],
+          SLAPOS_TEST_SHARED_PART_LIST=self.shared_part_list,
+          SLAPOS_TEST_LOG_DIRECTORY=self.log_directory)
+    except testsuite.SubprocessError as e:
+      status_dict = e.status_dict
+    test_log = status_dict['stderr']
+    search = self.RUN_RE.search(test_log)
+    if search:
+      groupdict = search.groupdict()
+      status_dict.update(duration=float(groupdict['seconds']),
+                         test_count=int(groupdict['all_tests']))
+    search = self.STATUS_RE.search(test_log)
+    if search:
+      groupdict = search.groupdict()
+      status_dict.update(
+          error_count=int(groupdict.get('errors') or 0),
+          failure_count=int(groupdict['failures'] or 0)
+                        + int(groupdict['unexpected_successes'] or 0),
+          skip_count=int(groupdict['skips'] or 0)
+                     + int(groupdict['expected_failures'] or 0))
+    return status_dict
+
+
 def main():
   logger = logging.getLogger()
   logger.addHandler(logging.StreamHandler(sys.stdout))
@@ -160,8 +197,7 @@ def main():
 
   revision = args.revision
   test_suite_title = args.test_suite_title or args.test_suite
-  # TODO: rewrite this unsing nxdtest, EggTestSuite no longer exist in erp5.util
-  suite = testsuite.EggTestSuite(
+  suite = UnitTestSuite(
       1, test_suite=args.test_suite, node_quantity=args.node_quantity,
       python_interpreter=args.python_interpreter,
       shared_part_list=os.environ.get('SLAPOS_TEST_SHARED_PART_LIST', ''),
