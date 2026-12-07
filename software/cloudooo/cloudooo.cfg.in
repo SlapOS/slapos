@@ -7,13 +7,13 @@ debug_mode = True
 # Folder where pid files, lock files and virtual frame buffer mappings
 # are stored. In this folder is necessary create a folder tmp, because this
 # folder is used to create all temporary documents.
-working_path = %(working_path)s
+working_path = {{ working_path }}
 # Folder where UNO library is installed
-uno_path = %(uno_path)s
+uno_path = {{ uno_path }}
 # Folder where soffice.bin is installed
-office_binary_path = %(office_binary_path)s
+office_binary_path = {{ office_binary_path }}
 # Whether running scripts on the loaded document is allowed
-ooo_enable_scripting = %(ooo_enable_scripting)s
+ooo_enable_scripting = {{ ooo_enable_scripting }}
 #
 ## Monitor Settings
 #
@@ -31,22 +31,24 @@ limit_memory_used = 3000
 ## OOFactory Settings
 #
 # The pool consist of several OpenOffice.org instances
-application_hostname = %(ip)s
+application_hostname = {{ ip }}
 # OpenOffice Port
-openoffice_port = %(openoffice_port)s
+openoffice_port = {{ openoffice_port }}
 
 # LD_LIBRARY_PATH and other environment variables
 # passed to OpenOffice
-%(ENVIRONMENT_VARIABLE_LIST)s
-
+{% for key, value in environment_variable_dict.items() -%}
+env-{{ key }} = {{ value }}
+{% endfor %}
 #
 # Mimetype Registry
 # It is used to select the handler that will be used in conversion.
 # Priority matters, first match take precedence on next lines.
 mimetype_registry =
-%(MIMETYPE_ENTRY_LIST)s
-
+{% for entry in mimetype_entry_list %}  {{ entry }}
+{% endfor %}
 [server:main]
-use = egg:PasteScript#wsgiutils
-host = %(ip)s
-port = %(port)s
+use = waitress
+host = {{ ip }}
+port = {{ port }}
+threads = 10

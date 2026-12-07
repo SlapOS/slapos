@@ -227,8 +227,8 @@ QT_FONT_MAPPING = {
   "DejaVu Serif": "DejaVuSerif",
   "DejaVu Serif Condensed": "LiberationSans",
   "Garamond": "LiberationSans",
-  "Gentium Basic": "GentiumBasic",
-  "Gentium Book Basic": "GentiumBookBasic",
+  "Gentium Basic": "LiberationSans",
+  "Gentium Book Basic": "LiberationSans",
   "Georgia": "LiberationSans",
   "Helvetica": "LiberationSans",
   "IPAex Gothic": "LiberationSans",
@@ -267,8 +267,8 @@ LIBREOFFICE_FONT_MAPPING = {
   "DejaVu Serif": "DejaVuSerif",
   "DejaVu Serif Condensed": "DejaVuSerifCondensed",
   "Garamond": "NotoSerif-Regular",
-  "Gentium Basic": "GentiumBasic",
-  "Gentium Book Basic": "GentiumBookBasic",
+  "Gentium Basic": "NotoSans-Regular",
+  "Gentium Book Basic": "NotoSans-Regular",
   "Georgia": "NotoSerif-Regular",
   "Helvetica": "LiberationSans",
   "IPAex Gothic": "IPAexGothic",
@@ -368,7 +368,7 @@ def get_referenced_fonts(
 class TestDefaultInstance(CloudOooTestCase, ImageComparisonTestCase):
   """Tests for CloudOoo instance with default configuration."""
 
-  __partition_reference__ = "co_default"
+  __partition_reference__ = "cd"
 
   def assert_pdf_conversion_metadata(
     self,
@@ -439,7 +439,7 @@ class TestDefaultInstance(CloudOooTestCase, ImageComparisonTestCase):
     """Test HTML to PDF conversion using wkhtmltopdf."""
     self.assert_pdf_conversion_metadata(
       self.html_to_pdf_libreoffice_convert,
-      expected_producer="LibreOffice 26.2.1.2 (X86_64)",
+      expected_producer="LibreOffice 26.8.3.1 (X86_64)",
       expected_font_mapping=LIBREOFFICE_FONT_MAPPING,
     )
 
@@ -540,7 +540,7 @@ def _convert_html_to_text(
 class TestLibreOfficeCluster(CloudOooTestCase):
   """Class for testing a cluster with multiple backends."""
 
-  __partition_reference__ = "co_cluster"
+  __partition_reference__ = "cc"
 
   @classmethod
   def getInstanceParameterDict(cls):
@@ -592,7 +592,7 @@ class TestLibreOfficeCluster(CloudOooTestCase):
 class TestLibreOfficeScripting(CloudOooTestCase):
   """Class with scripting enabled, to try that functionality."""
 
-  __partition_reference__ = "co_script"
+  __partition_reference__ = "cs"
 
   @classmethod
   def getInstanceParameterDict(cls):
