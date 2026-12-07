@@ -37,7 +37,7 @@ import requests
 import tempfile
 
 from datetime import datetime, timedelta
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 from mimetypes import guess_type
 from json.decoder import JSONDecodeError
 
@@ -147,6 +147,11 @@ class TestTheiaResilienceERP5(ERP5Mixin, test_resiliency.TestTheiaResilience):
   def test_twice(self):
     # do nothing
     pass
+
+  # _prepareExport below waits for one real, scheduled backup cycle and
+  # then asserts an exact ZODB backup entry count: it assumes it runs only
+  # once per test class, same as test_twice above.
+  test_second_sync_does_not_retransfer_unchanged_files = test_twice
 
   def _prepareExport(self):
     super(TestTheiaResilienceERP5, self)._prepareExport()
@@ -289,6 +294,10 @@ class TestTheiaResiliencePeertube(TestTheiaResilienceWithShortPaths):
   def test_twice(self):
     # do nothing
     pass
+
+  # _prepareExport below waits for one real, scheduled backup cycle: it
+  # assumes it runs only once per test class, same as test_twice above.
+  test_second_sync_does_not_retransfer_unchanged_files = test_twice
 
   def _prepareExport(self):
     super(TestTheiaResiliencePeertube, self)._prepareExport()
@@ -503,6 +512,11 @@ class TestTheiaResilienceGitlab(TestTheiaResilienceWithShortPaths):
     # do nothing
     pass
 
+  # _prepareExport below creates a new Gitlab project and waits for one
+  # real, scheduled backup cycle: it assumes it runs only once per test
+  # class, same as test_twice above.
+  test_second_sync_does_not_retransfer_unchanged_files = test_twice
+
   def _prepareExport(self):
     super(TestTheiaResilienceGitlab, self)._prepareExport()
 
@@ -558,11 +572,12 @@ class TestTheiaResilienceGitlab(TestTheiaResilienceWithShortPaths):
     self.assertIn("sample-test", projects[0]['name_with_namespace'])
 
     # Get repo url, default one is https://lab.example.com/root/sample-test.git
-    # We need the path like https://[2001:67c:1254:e:c4::5041]:7777/root/sample-test
+    # We need the path like https://[2001:67c:1254:e:c4::5041]:7777/root/sample-test.git
     project_1 = projects[0]
-    repo_url = backend_url.replace("https://", "") + "/" + project_1['path_with_namespace']
-    # Clone the repo with token
-    clone_url = 'https://oauth2:' + 'SLurtnxPscPsU-SDm4oN@' + repo_url
+    backend = urlparse(backend_url)
+    clone_url = backend._replace(
+      netloc=f'oauth2:SLurtnxPscPsU-SDm4oN@{backend.netloc}',
+      path=f"/{project_1['path_with_namespace']}.git").geturl()
     repo_path = os.path.join(os.getcwd(), project_1['name'])
     print(repo_path)
     if os.path.exists(repo_path):
@@ -574,9 +589,10 @@ class TestTheiaResilienceGitlab(TestTheiaResilienceWithShortPaths):
     f.write('This is the new file.')
     f.close()
     output = subprocess.check_output(('git', 'add', '.'), cwd=repo_path, universal_newlines=True)
-    output = subprocess.check_output(('git', 'config', '--global', 'user.name', 'Resilience Test'), cwd=repo_path, universal_newlines=True)
-    output = subprocess.check_output(('git', 'config', '--global', 'user.email', 'resilience-test@example.com'), cwd=repo_path, universal_newlines=True)
-    output = subprocess.check_output(('git', 'commit', '-m', 'Initial commit'), cwd=repo_path, universal_newlines=True)
+    output = subprocess.check_output((
+      'git', '-c', 'user.name=Resilience Test',
+      '-c', 'user.email=resilience-test@example.com',
+      'commit', '-m', 'Initial commit'), cwd=repo_path, universal_newlines=True)
     output = subprocess.check_output(('git', 'push', 'origin'), cwd=repo_path, universal_newlines=True)
 
     # Do a fake periodically update
@@ -635,8 +651,10 @@ class TestTheiaResilienceGitlab(TestTheiaResilienceWithShortPaths):
     # The project name is sample-test, which we created above.
     self.assertIn("sample-test", projects[0]['name_with_namespace'])
     project_1 = projects[0]
-    repo_url = backend_url.replace("https://", "") + "/" + project_1['path_with_namespace']
-    clone_url = 'https://oauth2:' + 'SLurtnxPscPsU-SDm4oN@' + repo_url
+    backend = urlparse(backend_url)
+    clone_url = backend._replace(
+      netloc=f'oauth2:SLurtnxPscPsU-SDm4oN@{backend.netloc}',
+      path=f"/{project_1['path_with_namespace']}.git").geturl()
     repo_path = os.path.join(os.getcwd(), project_1['name'])
 
     # Check the file we committed in the original theia is exist and the content is matching.

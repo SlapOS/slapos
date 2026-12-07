@@ -1083,6 +1083,62 @@ class TestInstanceResilientBackupExporter(
 
 
 @skipUnlessKvm
+class TestInstanceResilientBackupPushNoRetransfer(
+  TestInstanceResilientBackupExporterMixin, KVMTestCase):
+  """
+  The PBS push to the kvm-import clone must not rewrite a backup file that
+  did not change since the previous push. A push that rewrites the whole
+  backup chain on every run, instead of only the new increment, can never
+  catch up once the chain grows past what it can transfer before the next
+  push starts.
+  """
+  def test(self):
+    self.initialBackup()
+    backup_destination = self.getPartitionPath(
+      'kvm-import', 'srv', 'backup', 'kvm', 'virtual.qcow2')
+    full_path = glob.glob(os.path.join(backup_destination, 'FULL-*.qcow2'))[0]
+    full_name = os.path.basename(full_path)
+
+    equeue_file = self.getPartitionPath(
+      'kvm-import', 'var', 'log', 'equeue.log')
+    with open(equeue_file, 'w') as fh:
+      fh.write('')
+    # the push itself runs on the pull-backup (PBS) partition, which is
+    # also where rdiff-backup logs how it transferred each file
+    pull_backup_equeue_file = self.getPartitionPath(
+      'pull-backup', 'var', 'log', 'equeue.log')
+    with open(pull_backup_equeue_file, 'w') as fh:
+      fh.write('')
+    self.call_exporter()
+    awaitBackup(equeue_file)
+
+    self.assertEqual(
+      len(glob.glob(os.path.join(backup_destination, 'FULL-*.qcow2'))), 1)
+    self.assertEqual(
+      len(glob.glob(os.path.join(backup_destination, 'INC-*.qcow2'))), 1)
+    self.assertImported()
+
+    with open(pull_backup_equeue_file) as fh:
+      equeue_log = fh.read()
+    match = re.search(
+      r'Restored (\d+) file\(s\) using rsync deltas totaling (\d+) byte',
+      equeue_log)
+    self.assertIsNotNone(
+      match,
+      'no rsync delta was logged for the push: it did not use a delta '
+      'to transfer the unchanged FULL backup %r' % (full_name,))
+    delta_size = int(match.group(2))
+    full_size = os.stat(full_path).st_size
+    self.assertLess(
+      delta_size,
+      full_size // 10,
+      'the push sent %d byte(s) of rsync deltas, close to the size of '
+      'the %d byte FULL backup that did not change since the previous '
+      'push: it retransfers the whole backup chain on every push '
+      'instead of only the new increment' % (delta_size, full_size))
+
+
+@skipUnlessKvm
 class TestInstanceResilientBackupExporterMigrateOld(
   TestInstanceResilientBackupExporterMixin, KVMTestCase):
   def test(self):
