@@ -1139,6 +1139,68 @@ class TestInstanceResilientBackupPushNoRetransfer(
 
 
 @skipUnlessKvm
+class TestInstanceResilientBackupPushDropsLargeStaleFile(
+  TestInstanceResilientBackupExporterMixin, KVMTestCase):
+  """
+  A push must not crash restoring a file that an earlier push already
+  wrote to the kvm-import clone, but that the backup repository no
+  longer holds (an old increment removed by backup rotation, for
+  example). rdiff-backup used to crash discarding that file's rsync
+  signature unread, with TypeError: can only concatenate str (not
+  "bytes") to str. Only a large file reproduces this: the signature is
+  much smaller than the file it describes, and the crash only happens
+  once the signature itself is bigger than two connection chunks
+  (256 KB).
+  """
+  # a sparse file of this size costs almost nothing to create or back
+  # up, but its rsync signature is comfortably past the 256 KB needed
+  # to reproduce the crash
+  stale_file_size = 1024 * 1024 * 1024
+
+  def test(self):
+    self.initialBackup()
+    # the resilient sync only covers srv/backup/kvm, the directory the
+    # rdiff-backup server exposes (pbsready.cfg.in's "backup" directory,
+    # namebase "kvm"), not the whole of srv/backup
+    stale_file = self.getPartitionPath(
+      'kvm-export', 'srv', 'backup', 'kvm', 'stale_large_file')
+    with open(stale_file, 'wb') as fh:
+      fh.truncate(self.stale_file_size)
+
+    equeue_file = self.getPartitionPath(
+      'kvm-import', 'var', 'log', 'equeue.log')
+    with open(equeue_file, 'w') as fh:
+      fh.write('')
+    self.call_exporter()
+    awaitBackup(equeue_file)
+    imported_stale_file = self.getPartitionPath(
+      'kvm-import', 'srv', 'backup', 'kvm', 'stale_large_file')
+    self.assertEqual(
+      self.stale_file_size, os.path.getsize(imported_stale_file))
+
+    # the file disappears from the backup repository, the same way an
+    # old increment disappears when backup rotation removes it, while
+    # the previous push already left a copy on the kvm-import clone
+    os.unlink(stale_file)
+    with open(equeue_file, 'w') as fh:
+      fh.write('')
+    # the push itself runs on the pull-backup (PBS) partition, which is
+    # also where rdiff-backup logs a crash, if any
+    pull_backup_equeue_file = self.getPartitionPath(
+      'pull-backup', 'var', 'log', 'equeue.log')
+    with open(pull_backup_equeue_file, 'w') as fh:
+      fh.write('')
+    self.call_exporter()
+    awaitBackup(equeue_file)
+
+    with open(pull_backup_equeue_file) as fh:
+      pull_backup_equeue_log = fh.read()
+    self.assertNotIn('TypeError', pull_backup_equeue_log)
+    self.assertFalse(os.path.exists(imported_stale_file))
+    self.assertImported()
+
+
+@skipUnlessKvm
 class TestInstanceResilientBackupExporterMigrateOld(
   TestInstanceResilientBackupExporterMixin, KVMTestCase):
   def test(self):
