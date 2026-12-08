@@ -848,13 +848,19 @@ inline =
       # certificates
       try:
         key = load_pem_private_key(bundle, None)
-        leaf, *intermediates = x509.load_pem_x509_certificates(bundle)
+        bundle_certificates = x509.load_pem_x509_certificates(bundle)
+        leaf, *intermediates = bundle_certificates
       except (TypeError, ValueError):
         return self.bad("Not a valid cert/key PEM bundle")
       except UnsupportedAlgorithm:
         return self.bad("Unsupported algorithm")
       if leaf.public_key() != key.public_key():
         return self.bad("Certificate and key do not match")
+      # Sanitize uploaded bundle by rewriting it
+      bundle = key.private_bytes(
+        Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+      for certificate in bundle_certificates:
+        bundle += certificate.public_bytes(Encoding.PEM)
       # Load trusted CA(s)
       with open({{ repr(ca_path) }}, 'rb') as f:
         ca_pems = f.read()
