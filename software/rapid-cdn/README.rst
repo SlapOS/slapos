@@ -812,7 +812,10 @@ cluster with its address family and its client, and the test
 ``test_listening_socket`` checks it. A service listens on IPv6 only for
 a client outside the computer. Use this list to write the firewall
 rules. The ports are parameters of the instance, with defaults in the
-input schemas.
+input schemas. UDP client sockets, like the DNS resolver of
+backend-haproxy, are not listed: the kernel binds them to the
+unspecified address on a port of its ephemeral range, and they receive
+the replies to their own queries.
 
 Instance Node
 -------------

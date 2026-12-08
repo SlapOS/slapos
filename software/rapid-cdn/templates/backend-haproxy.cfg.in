@@ -6,6 +6,23 @@ global
   tune.http.logurilen 16384
   log {{ configuration['log-socket'] }} len 65535 local0
 
+{#- Backend hostnames are resolved only by DNS, by haproxy in the background
+    and periodically: starting never waits on the resolver, and a name which
+    failed to resolve is retried. Long holds on errors keep the last known
+    address during a resolver outage. #}
+resolvers rapid-cdn
+  parse-resolv-conf
+  accepted_payload_size 8192
+  resolve_retries 3
+  timeout resolve 1s
+  timeout retry 1s
+  hold valid 60s
+  hold nx 30s
+  hold obsolete 30s
+  hold timeout 1h
+  hold refused 1h
+  hold other 1h
+
 defaults
   log global
   mode http
@@ -19,8 +36,8 @@ defaults
   # 502 instead of silently aborting the client h2 stream when a reused
   # pool connection's upstream closed mid-keepalive.
   retry-on conn-failure empty-response response-timeout
-  {#- Allow to start with not resolved yet servers #}
-  default-server init-addr last,libc,none
+  {#- A server whose name is not resolved yet starts without address #}
+  default-server init-addr last,none resolvers rapid-cdn resolve-prefer ipv4
 {%- if configuration.get('error-pages-dir') %}
 {%-   for code in ['400', '408', '500', '502', '503', '504'] %}
   errorfile {{ code }} {{ configuration['error-pages-dir'] }}/cluster/{{ code }}.http

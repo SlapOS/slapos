@@ -20,6 +20,34 @@ Unreleased
 
 Changes on ``master`` since 1.0.531 (`compare <https://lab.nexedi.com/nexedi/slapos/-/compare/1.0.531...master>`__).
 
+Backend hostnames no longer delay the start of backend-haproxy
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+backend-haproxy used to resolve every backend hostname with a blocking lookup,
+one after another, before opening its ports, on each start, configuration check
+and reload. A slow or unreachable resolver kept the ports closed for the number
+of hostname backends times the resolver round trip, and a name that failed to
+resolve stayed disabled until the next restart. Backend hostnames are now
+resolved only by DNS, by haproxy in the background, with the nameservers of
+``/etc/resolv.conf``, and re-resolved every 60 s; on a resolver error the last
+known address is kept for 1 h. The ports open at once whatever the state of the
+resolver.
+(`!2337 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2337>`__)
+
+Backend hostnames are resolved by DNS only and prefer IPv4
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[user]**
+
+A backend given by hostname in ``url``, ``https-url``, the health check failover
+URLs or a ``netloc-list`` now follows changes of its DNS records within about a
+minute, without waiting for a restart of the frontend. When the name has both
+an IPv4 and an IPv6 address, the IPv4 address is used. The name is resolved by
+DNS only: a name known only to the frontend node, like ``localhost``, or a short
+name completed by its search domains, does not resolve anymore. Use the IP
+address of such a backend instead.
+(`!2337 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2337>`__)
+
 Free disk space is no longer checked per partition
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 **[operator]**

@@ -712,6 +712,9 @@ class TestDataMixin(object):
         return 'any-ipv%s' % (address.version,)
       return 'ipv%s' % (address.version,)
 
+    with open('/proc/sys/net/ipv4/ip_local_port_range') as fh:
+      ephemeral_low, ephemeral_high = [int(q) for q in fh.read().split()]
+
     listening_set = set()
     for process_info in self.callSupervisorMethod('getAllProcessInfo'):
       if not process_info['pid'] or process_info['group'] == 'watchdog':
@@ -740,6 +743,11 @@ class TestDataMixin(object):
               continue
             protocol = 'tcp'
           elif connection.raddr:
+            continue
+          elif ipaddress.ip_address(connection.laddr.ip).is_unspecified \
+              and ephemeral_low <= connection.laddr.port <= ephemeral_high:
+            # a client socket, as of a DNS resolver, which the kernel bound to
+            # an ephemeral port: replies reach it, no service listens on it
             continue
           else:
             protocol = 'udp'
@@ -9544,6 +9552,122 @@ class TestKedifaReservation(SlaveHttpFrontendTestCase):
       parameter_dict['master-key-generate-auth-url'])
     self.assertEqual(
       base + master_key_id + '?auth=', parameter_dict['master-key-upload-url'])
+
+
+class TestSlaveBackendResolution(SlaveHttpFrontendTestCase):
+  """backend-haproxy does not resolve backend hostnames while it starts.
+
+  A blocking getaddrinfo() per server delays every traffic port by the number
+  of hostname backends times the resolver round trip, and leaves a server whose
+  name did not resolve disabled until the next restart.
+  """
+  backend_hostname_count = 50
+  traffic_service_list = ['frontend-haproxy', 'trafficserver', 'backend-haproxy']
+  start_timeout = 30
+
+  @classmethod
+  def getHostnameSlaveReferenceList(cls):
+    return ['hostname-%02d' % (i,) for i in range(cls.backend_hostname_count)]
+
+  @classmethod
+  def getInstanceParameterDict(cls):
+    return {
+      '_': json.dumps({
+        'domain': 'example.com',
+        'port': HTTPS_PORT,
+        'plain_http_port': HTTP_PORT,
+        'kedifa_port': KEDIFA_PORT,
+        'caucase_port': CAUCASE_PORT,
+      })
+    }
+
+  @classmethod
+  def getSlaveParameterDictDict(cls):
+    slave_dict = {
+      reference: {
+        'url': 'http://backend-%s.rapid-cdn-test.invalid:%s/' % (
+          reference, cls._server_http_port)}
+      for reference in cls.getHostnameSlaveReferenceList()}
+    slave_dict['ip'] = {'url': cls.backend_url}
+    return slave_dict
+
+  @classmethod
+  def waitForSlave(cls):
+    # hostname backends never resolve, they reply 503
+    cls.ignore_status_code_slave_list = [
+      '%s.example.com' % (q.replace('-', ''),)
+      for q in cls.getHostnameSlaveReferenceList()]
+    super().waitForSlave()
+
+  def getBackendServerDict(self):
+    server_dict = {}
+    for name, address, option in re.findall(
+      r'(?m)^  server (\S+) (\S+) ?(.*)$',
+      self._get_backend_haproxy_configuration()):
+      server_dict[name] = (address.rsplit(':', 1)[0].strip('[]'), option)
+    return server_dict
+
+  def test_backend_haproxy_resolves_at_runtime(self):
+    configuration = self._get_backend_haproxy_configuration()
+    self.assertRegex(
+      configuration, r'(?m)^resolvers rapid-cdn\n  parse-resolv-conf$')
+    self.assertRegex(
+      configuration,
+      r'(?m)^  default-server init-addr last,none resolvers rapid-cdn'
+      r' resolve-prefer ipv4$')
+    self.assertNotIn('libc', configuration)
+    server_dict = self.getBackendServerDict()
+    self.assertEqual(
+      sorted(['_ip-backend-http'] + [
+        '_%s-backend-http' % (q,)
+        for q in self.getHostnameSlaveReferenceList()]),
+      sorted(server_dict))
+    for name, (host, option) in server_dict.items():
+      self.assertNotIn('init-addr', option.split(), name)
+      self.assertNotIn('resolvers', option.split(), name)
+
+  def getTrafficProcessInfoList(self):
+    # services are named <name>-<hash>-on-watch
+    process_info_list = [
+      q for q in self.callSupervisorMethod('getAllProcessInfo')
+      if q['name'].endswith('-on-watch')
+      and q['name'].rsplit('-', 3)[0] in self.traffic_service_list]
+    self.assertEqual(
+      sorted(self.traffic_service_list),
+      sorted(q['name'].rsplit('-', 3)[0] for q in process_info_list))
+    return process_info_list
+
+  def test_traffic_services_start_time(self):
+    address_set = set()
+    for process_info in self.getTrafficProcessInfoList():
+      process = psutil.Process(process_info['pid'])
+      for p in [process] + process.children(recursive=True):
+        for connection in p.net_connections(kind='tcp'):
+          if connection.status == psutil.CONN_LISTEN:
+            address_set.add(connection.laddr[:2])
+    self.assertTrue(address_set)
+
+    for process_info in self.getTrafficProcessInfoList():
+      self.callSupervisorMethod(
+        'stopProcess', '%(group)s:%(name)s' % process_info)
+    begin = time.time()
+    for process_info in self.getTrafficProcessInfoList():
+      self.callSupervisorMethod(
+        'startProcess', '%(group)s:%(name)s' % process_info, False)
+
+    def listening(address):
+      family = socket.AF_INET6 if ':' in address[0] else socket.AF_INET
+      with socket.socket(family, socket.SOCK_STREAM) as s:
+        s.settimeout(1)
+        return s.connect_ex(address) == 0
+
+    closed_set = set(address_set)
+    while closed_set and time.time() - begin < self.start_timeout:
+      closed_set = {q for q in closed_set if not listening(q)}
+      time.sleep(0.1)
+    self.assertEqual(
+      set(), closed_set,
+      'not listening %.1fs after start' % (time.time() - begin,))
 
 
 class TestFrontendReloadHttp3(SlaveHttpFrontendTestCase):
