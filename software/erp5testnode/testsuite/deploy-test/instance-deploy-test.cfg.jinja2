@@ -31,6 +31,9 @@ sla-computer_guid = ${slap-connection:computer-id}
 # Passed by request
 config-virtual-hard-drive-url = ${image-to-test:url}
 config-virtual-hard-drive-md5sum = ${image-to-test:md5sum}
+{% if slapparameter_dict.get('image-to-test-gzipped') -%}
+config-virtual-hard-drive-gzipped = true
+{% endif -%}
 
 # The test script
 config-bootstrap-script-url = {{ in_vm_test_script }}#{{ in_vm_test_script_md5 }}
@@ -43,8 +46,8 @@ config-data-to-vm =
 config-enable-http-server = true
 
 # VM options
-config-ram-size = 4096
-config-cpu-count = 2
+config-ram-size = 8192
+config-cpu-count = 4
 
 # await for system to be ready
 return =

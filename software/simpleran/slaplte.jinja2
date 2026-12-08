@@ -143,11 +143,11 @@
 {{-   xnrarfcn_module.dl2ul(dl_nr_arfcn, nr_band) | tojson  }}
 {%- endmacro %}
 
-{#- jdefault_ssb_nr_arfcn returns default SSB NR ARFCN corresponding to DL NR ARFCN
-    and band. #}
-{%- macro jdefault_ssb_nr_arfcn(dl_nr_arfcn, nr_band) %}
-{#- NOTE: computations rechecked wrt https://tech-academy.amarisoft.com/OutOfBox_UEsim_SA.html#Tips_SSB_Frequency #}
-{%-   set ssb_nr_arfcn, max_ssb_scs_khz = xnrarfcn_module.dl2ssb(dl_nr_arfcn, nr_band) %}
+{#- jdefault_ssb_nr_arfcn returns default SSB NR ARFCN corresponding to DL NR ARFCN,
+    band, bandwidth in MHz and subcarrier spacing in kHz: this is the SSB NR ARFCN
+    that lteenb selects for such a cell. #}
+{%- macro jdefault_ssb_nr_arfcn(dl_nr_arfcn, nr_band, bandwidth, subcarrier_spacing) %}
+{%-   set ssb_nr_arfcn, ssb_scs_khz = xnrarfcn_module.dl2ssb(dl_nr_arfcn, nr_band, bandwidth, subcarrier_spacing) %}
 {{-   ssb_nr_arfcn | tojson }}
 {%- endmacro %}
 
@@ -342,7 +342,8 @@
 {%-     do cell.setdefault('ul_nr_arfcn',  J(jdefault_ul_nr_arfcn(cell.dl_nr_arfcn, cell.nr_band)))  %}
 {%-     do cell.setdefault('subcarrier_spacing', 30  if cell.rf_mode == 'tdd'  else 15)  %}
 {%-     if not ors %}
-{%-     do cell.setdefault('ssb_nr_arfcn', J(jdefault_ssb_nr_arfcn(cell.dl_nr_arfcn, cell.nr_band)))  %}
+{%-     do cell.setdefault('ssb_nr_arfcn', J(jdefault_ssb_nr_arfcn(cell.dl_nr_arfcn, cell.nr_band,
+                                                                  cell.bandwidth, cell.subcarrier_spacing)))  %}
 {%-     endif %}
 {%-   else  %}
 {%-     do bug('unreachable') %}
@@ -418,7 +419,13 @@
 {%-         do _.setdefault('subcarrier_spacing',
                     30  if nrarfcn_module.get_duplex_mode(_.nr_band).lower() == 'tdd'  else
                     15) %}
-{%-         do _.setdefault('ssb_nr_arfcn', J(jdefault_ssb_nr_arfcn(_.dl_nr_arfcn, _.nr_band)))  %}
+{%-         if 'ssb_nr_arfcn' not in _  %}
+{%-           if 'bandwidth' not in _  %}
+{%-             do ierror(ishared, 'ssb_nr_arfcn or bandwidth must be set')  %}
+{%-           endif %}
+{%-           do _.update({'ssb_nr_arfcn': J(jdefault_ssb_nr_arfcn(_.dl_nr_arfcn, _.nr_band,
+                                                                _.bandwidth, _.subcarrier_spacing))})  %}
+{%-         endif %}
 {%-       else  %}
 {%-         do bug('unreachable') %}
 {%-       endif %}

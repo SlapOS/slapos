@@ -289,10 +289,10 @@ class RFTestCase4(AmariTestCase):
                         dl_nr_arfcn=NO,     ul_nr_arfcn=NO,     ssb_nr_arfcn=NO))
     assertMatch(t, q('RU3.CELL'), dict(band='n74',
                         dl_earfcn=NO,       ul_earfcn=NO,
-                        dl_nr_arfcn=300300, ul_nr_arfcn=290700, ssb_nr_arfcn=300270))
+                        dl_nr_arfcn=300300, ul_nr_arfcn=290700, ssb_nr_arfcn=299790))
     assertMatch(t, q('RU4.CELL'), dict(band='n40',
                         dl_earfcn=NO,       ul_earfcn=NO,
-                        dl_nr_arfcn=470400, ul_nr_arfcn=470400, ssb_nr_arfcn=470430))
+                        dl_nr_arfcn=470400, ul_nr_arfcn=470400, ssb_nr_arfcn=469470))
 
 
 # ENBTestCase4 provides base class for unit-testing eNB service.
@@ -351,7 +351,7 @@ class ENBTestCase4(RFTestCase4):
     _('PEER5',      XN_PEER('55.1.1.1'))
 
     _('PEERCELL4',  LTE(700)      | LTE_PEER(0x12345,    35, 0x123, "00101"))
-    _('PEERCELL5',  NR(520000,38) |  NR_PEER(0x77712,22, 75, 0x321, "00101"))
+    _('PEERCELL5',  NR(520000,38) | BW(10) | NR_PEER(0x77712,22, 75, 0x321, "00101"))
     cls.ho_inter = [
         dict(rat='eutra', cell_id=0x12345, n_id_cell=35, dl_earfcn=  700, tac=0x123, plmn="00101"),
         dict(rat='nr',    nr_cell_id=0x77712, gnb_id_bits=22, n_id_cell=75,
@@ -407,7 +407,7 @@ class ENBTestCase4(RFTestCase4):
     assertMatch(t, t.enb_cfg['nr_cell_list'],  [
       dict( # CELL3
         tdd_ul_dl_config=NO, rf_port=2,           n_antenna_dl=4,       n_antenna_ul=2,
-        dl_nr_arfcn=300300,  ul_nr_arfcn=290700,  ssb_nr_arfcn=300270,  band=74,
+        dl_nr_arfcn=300300,  ul_nr_arfcn=290700,  ssb_nr_arfcn=299790,  band=74,
         bandwidth=15,
         cell_id=0x3,         n_id_cell=0x13,      tac=NO,
         root_sequence_index=103,  inactivity_timer=1003,
@@ -418,7 +418,7 @@ class ENBTestCase4(RFTestCase4):
             period=5, dl_slots=7, dl_symbols=6, ul_slots=2, ul_symbols=4,
         )},
                              rf_port=3,           n_antenna_dl=4,       n_antenna_ul=2,
-        dl_nr_arfcn=470400,  ul_nr_arfcn=470400,  ssb_nr_arfcn=470430,  band=40,
+        dl_nr_arfcn=470400,  ul_nr_arfcn=470400,  ssb_nr_arfcn=469470,  band=40,
         bandwidth=20,
         cell_id=0x4,         n_id_cell=0x14,      tac=NO,
         root_sequence_index=104,  inactivity_timer=1004,
@@ -676,12 +676,12 @@ class UEsimTestCase4(RFTestCase4):
         cells=[
           dict( # CELL3
             rf_port=2,           n_antenna_dl=4,      n_antenna_ul=2,
-            dl_nr_arfcn=300300,  ul_nr_arfcn=290700,  ssb_nr_arfcn=300270,  band=74,
+            dl_nr_arfcn=300300,  ul_nr_arfcn=290700,  ssb_nr_arfcn=299790,  band=74,
             bandwidth=15,
           ),
           dict( # CELL4
             rf_port=3,           n_antenna_dl=4,      n_antenna_ul=2,
-            dl_nr_arfcn=470400,  ul_nr_arfcn=470400,  ssb_nr_arfcn=470430,  band=40,
+            dl_nr_arfcn=470400,  ul_nr_arfcn=470400,  ssb_nr_arfcn=469470,  band=40,
             bandwidth=20,
           ),
         ]

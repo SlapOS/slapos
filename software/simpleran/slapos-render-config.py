@@ -178,7 +178,7 @@ def iRU2_SDR_tLTE_tNR(ienb):
         'pci':          1,
         'cell_id':      '0x01',
         'tac':          '0x1234',
-        'rrc_configuration': '',
+        'rrc_configuration': 'initial',
         'ru':           {           # CELL_a links to RU1 by its reference
             'ru_type':  'ru_ref',
             'ru_ref':   'RU1'
@@ -195,7 +195,7 @@ def iRU2_SDR_tLTE_tNR(ienb):
         'pci':          2,
         'cell_id':      '0x02',
         'tac':          '0x1234',
-        'rrc_configuration': '',
+        'rrc_configuration': 'initial',
         'ru':           {
             'ru_type':  'ru_ref',
             'ru_ref':   'RU2'
@@ -242,7 +242,7 @@ def iRU2_PROSE_fLTE_fNR(ienb):
         'pci':          21,
         'cell_id':      '0x21',
         'tac':          '0x1234',
-        'rrc_configuration': '',
+        'rrc_configuration': 'initial',
         'ru':           {
             'ru_type':  'ru_ref',
             'ru_ref':   'RU1'
@@ -259,7 +259,7 @@ def iRU2_PROSE_fLTE_fNR(ienb):
         'pci':          22,
         'cell_id':      '0x22',
         'tac':          '0x1234',
-        'rrc_configuration': '',
+        'rrc_configuration': 'initial',
         'ru':           {
             'ru_type':  'ru_ref',
             'ru_ref':   'RU2'
@@ -290,7 +290,7 @@ def iRU1_SDR1_fLTE2(ienb):
         'pci':          1,
         'cell_id':      '0x01',
         'tac':          '0x1234',
-        'rrc_configuration': '',
+        'rrc_configuration': 'initial',
         'ru':           RU,
     })
 
@@ -303,7 +303,7 @@ def iRU1_SDR1_fLTE2(ienb):
         'pci':          1,
         'cell_id':      '0x02',
         'tac':          '0x1234',
-        'rrc_configuration': '',
+        'rrc_configuration': 'initial',
         'ru':           {
             'ru_type':      'ruincell_ref',
             'ruincell_ref': 'CELL_a'
@@ -347,7 +347,7 @@ def iRU2_PROSE_fLTE2(ienb):
             'pci':          21,
             'cell_id':      '0x21',
             'tac':          '0x1234',
-            'rrc_configuration': '',
+            'rrc_configuration': 'initial',
             'ru':           {
                 'ru_type':  'ru_ref',
                 'ru_ref':   'RU_0002'
@@ -365,7 +365,7 @@ def iRU2_PROSE_fLTE2(ienb):
             'pci':          22,
             'cell_id':      '0x22',
             'tac':          '0x1234',
-            'rrc_configuration': '',
+            'rrc_configuration': 'initial',
             'ru':           {
                 'ru_type':  'ru_ref',
                 'ru_ref':   'RU_0004'
@@ -384,6 +384,7 @@ ORS_ru = {
 }
 ORS_json = """
     "ors": {"one_watt": true},
+    "sdr100": "True",
 """
 def ORS_enb(ienb):
     ienb.ishared('RU', ORS_ru)
@@ -399,7 +400,7 @@ def ORS_enb(ienb):
         'cell_id':      '0x01',
         "tdd_ul_dl_config": "[Configuration 6] DSUUUDSUUD (5ms,  3DL/5UL), S-slot=10DL:2GP:2UL, high uplink",
         'inactivity_timer': 10000,
-        'rrc_configuration': '',
+        'rrc_configuration': 'initial',
         'ru': {
             'ru_type': 'ru_ref',
             'ru_ref':  'RU',
@@ -422,7 +423,7 @@ def ORS_gnb(ienb):
         'cell_id':      '0x01',
         "tdd_ul_dl_config": "DSUUUUUUUU (5ms,   1DL/8UL), S-slot=10DL:2GP:2UL, EXPERIMENTAL maximum uplink",
         'inactivity_timer': 10000,
-        'rrc_configuration': '',
+        'rrc_configuration': 'initial',
         'ru': {
             'ru_type': 'ru_ref',
             'ru_ref':  'RU',
@@ -486,6 +487,7 @@ def _do_enb_with(iru_icell_func):
             'gnb_id_bits':      22,
             'dl_nr_arfcn':      520000,
             'nr_band':          38,
+            'bandwidth':        10,
             'pci':              75,
             'tac':              321,
             'plmn':             '00101',
@@ -512,6 +514,7 @@ def _do_enb_with(iru_icell_func):
             "gnb_id_bits": 28,
             "com_ws_port": 9001,
             "com_addr": "127.0.1.2",
+            "com_url": "127.0.1.2:9001",
             "gtp_addr_list": ["127.0.1.1"],
             "mme_list":     [{"name": "1", "mme_addr": "127.0.1.100"}],
             "amf_list":     [{"name": "1", "amf_addr": "127.0.1.100"}],
@@ -526,22 +529,22 @@ def _do_enb_with(iru_icell_func):
             "handover_a2_time_to_trigger": 0,
             "handover_meas_gap_config": "",
             "eutra_eutra_handover": {
-                "event": {},
+                "event": {"a3_offset": 6},
                 "hysteresis": 0,
                 "time_to_trigger": 0
             },
             "eutra_nr_handover": {
-                "event": {},
+                "event": {"b1_rsrp": -80},
                 "hysteresis": 0,
                 "time_to_trigger": 0
             },
             "nr_nr_handover": {
-                "event": {},
+                "event": {"a3_offset": 6},
                 "hysteresis": 0,
                 "time_to_trigger": 0
             },
             "nr_eutra_handover": {
-                "event": {},
+                "event": {"b1_rsrp": -80},
                 "hysteresis": 0,
                 "time_to_trigger": 0
             }

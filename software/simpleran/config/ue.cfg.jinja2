@@ -117,8 +117,12 @@
       as_release: 13,
       ue_category: 13,
 {%-   elif ue.ue_type == 'nr'           %}
-      as_release: 15,
+{%-     set redcap = ue.get('redcap', 'none') %}
+      as_release: {{ {'none': 15, 'redcap': 17, 'eredcap': 18}[redcap] }},
       ue_category: "nr",
+{%-     if redcap != 'none' %}
+      redcap: "{{ redcap }}",
+{%-     endif %}
 {%-   else                              %}
 {%-     do bug('unreachable')   %}
 {%-   endif                             %}

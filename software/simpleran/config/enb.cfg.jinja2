@@ -822,6 +822,11 @@
                   nr_dc_scg_cell_list sets up NR+NR Dual Connectivity #}
         // tune NR parameters for the cell
 {%-     set tdd = (cell.rf_mode == 'tdd') %}
+{#-     (e)RedCap UEs support at most 20 MHz: on a wider cell, they use a
+        dedicated 20 MHz BWP #1, and other UEs keep the full bandwidth on BWP #0 #}
+{%-     set redcap = cell.get('enable_redcap', False) %}
+{%-     set redcap_bwp = redcap and cell.bandwidth > 20 %}
+{%-     set redcap_n_rb = 106 if cell.subcarrier_spacing == 15 else 51 %}
 {%-     if tdd and 'pattern1' in cell.tdd_ul_dl_config %}
          tdd_ul_dl_config: {
            pattern1: {
@@ -950,6 +955,14 @@
               {{ param }}: {{ cell.csi_rs.csi_report_config.get(param) | tojson }},
 {%-     endfor %}
             },
+{%-     if redcap_bwp %}
+            {
+              report_config_type: "periodic",
+              period: {{ cell.get('latency_parameter', {}).get('csi_srs_period', 80) }},
+              dl_bwp_id: 1,
+              ul_bwp_id: 1,
+            },
+{%-     endif %}
           ],
         },
         prach: {
@@ -984,6 +997,9 @@
           dedicated_coreset: {
             duration: 1,
           },
+{%-     endif %}
+{%-     if 'coreset0_index' in cell and ru.ru_type != "sunwave" %}
+          coreset0_index: {{ cell.coreset0_index }},
 {%-     endif %}
 {%-     if 'n_rb_coreset0' in cell.get('latency_parameter', {}) %}
           n_rb_coreset0: {{ cell.latency_parameter.n_rb_coreset0 }},
@@ -1020,6 +1036,9 @@
         },
         pdsch: {
           mcs_table: "{{ cell.mcs_table_dl }}",
+{%-     if redcap_bwp %}
+          ra_type: "type0", /* Allow not contiguous allocation around PUCCH of RedCap BWP */
+{%-     endif %}
 {%-     if "fixed_mcs_downlink" in cell %}
           mcs: {{ cell.fixed_mcs_downlink }},
 {%-     endif %}
@@ -1060,6 +1079,69 @@
           l_crb: {{ cell.configured_grant.l_crb }},
           periodicity: {{ cell.configured_grant.l_crb }},
           configuration_type: "{{ cell.configured_grant.configuration_type }}"
+        },
+{%-     endif %}
+{%-     if redcap_bwp %}
+        dl_bwp: [
+          {
+            bwp_id: 1,
+            dl_bwp_access: "redcap_only",
+            dl_bwp_rb_start: {{ cell.get('redcap_bwp_rb_start', 0) }},
+            dl_bwp_l_crb: {{ redcap_n_rb }},
+            pdcch: {
+              dedicated_coreset: {},
+              css: {},
+              uss: {},
+            },
+            pdsch: {
+            },
+          },
+        ],
+        ul_bwp: [
+          {
+            bwp_id: 1,
+            ul_bwp_access: "redcap_only",
+{#-         The DL and UL BWPs of a TDD cell have the same center frequency #}
+            ul_bwp_rb_start: {{ cell.get('redcap_bwp_rb_start', 0) if tdd else 0 }},
+            ul_bwp_l_crb: {{ redcap_n_rb }},
+            pucch: {
+            },
+            pusch: {
+              ra_type: "type1",
+              mcs_table: "qam64",
+            },
+{%-       if cell.get('enable_ul_su_mimo', False) %}
+            srs: {
+              resource_auto: {
+                codebook: {
+                  resource_type: "periodic",
+                  period: 80, /* in slots */
+                }
+              }
+            },
+{%-       endif %}
+            prach: {
+              msg1_frequency_start: 12,
+            },
+          },
+        ],
+{%-     endif %}
+{%-     if redcap %}
+        redcap_ue: {
+          allow: true,
+          eredcap_ue: {},
+{%-       if not tdd %}
+          half_duplex: {
+{%-         if redcap_bwp %}
+            dl_bwp_list: [ 1 ],
+            ul_bwp_list: [ 1 ],
+{%-         endif %}
+          },
+{%-       endif %}
+{%-       if redcap_bwp %}
+          initial_dl_bwp_id: 1,
+          initial_ul_bwp_id: 1,
+{%-       endif %}
         },
 {%-     endif %}
         drb_config: "{{ B('%s-drb.cfg' % cell_ref) }}",

@@ -42,7 +42,12 @@
       "$ref": "../../../cell/nr/input-schema.json#/properties/nr_band"
     },
     "ssb_nr_arfcn": {
-      "$ref": "../../../cell/nr/input-schema.json#/properties/ssb_nr_arfcn"
+      "$ref": "../../../cell/nr/input-schema.json#/properties/ssb_nr_arfcn",
+      "description": "SSB NR Absolute Radio Frequency Channel Number of the neighbour cell. By default the SSB NR ARFCN that Amarisoft lteenb selects is computed from dl_nr_arfcn, nr_band and bandwidth: either ssb_nr_arfcn or bandwidth must be set."
+    },
+    "bandwidth": {
+      "$ref": "../../../cell/nr/input-schema.json#/properties/bandwidth",
+      "description": "Downlink bandwidth of the neighbour cell, in MHz. Used to compute ssb_nr_arfcn if ssb_nr_arfcn is not set."
     },
     "ul_nr_arfcn": {
       "$ref": "../../../cell/nr/input-schema.json#/properties/ul_nr_arfcn"

@@ -26,6 +26,9 @@
     "ssb_nr_arfcn": {
       "$ref": "cell/nr/input-schema.json#/properties/ssb_nr_arfcn"
     },
+    "redcap": {
+      "$ref": "ue/nr/input-schema.json#/properties/redcap"
+    },
     "tx_gain": {
       "$ref": "ru/common.json#/properties/tx_gain",
       "default": 50

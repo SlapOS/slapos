@@ -43,7 +43,7 @@ import urllib.request
 from slapos.testing.testcase import (
   makeModuleSetUpAndTestCaseClass,
   installSoftwareUrlList,
-  _serveSoftwareURL,
+  softwareAsURL,
 )
 
 
@@ -108,12 +108,6 @@ class E2ETestCase(SlapOSInstanceTestCase):
   @classmethod
   def getConnectionDict(cls, instance):
     return unwrap(instance.getConnectionParameterDict())
-
-  @classmethod
-  def servedSoftwareURL(cls, sr_url):
-    if cls._serve_software_from_url:
-      return _serveSoftwareURL(sr_url)[0]
-    return sr_url
 
   @classmethod
   def requestRelayCluster(
@@ -208,7 +202,7 @@ class E2ETestCase(SlapOSInstanceTestCase):
       # account = cls.slap.request(
       # wkrd standalone over-disallowing any filter_kw
       account = cls.slap._slap.registerOpenOrder().request(
-        software_release=cls.servedSoftwareURL(EMAIL_SR),
+        software_release=softwareAsURL(EMAIL_SR),
         partition_reference=mail,
         partition_parameter_kw=serialize(parameters),
         filter_kw={'instance_guid': mailserver.getInstanceGuid()},
@@ -1120,10 +1114,10 @@ class E2E(E2ETestCase):
       server.smtp_addr = cls.smtpAddrOf(server)
       server.imap_addr = cls.imapAddrOf(server)
 
-  def _managesieve(self, mailserver, script_name, script_content):
+  def _managesieve(self, account, script_name, script_content):
     """Upload and activate (or deactivate) a sieve script via ManageSieve,
     the same protocol SnappyMail uses."""
-    host = self.getConnectionDict(mailserver)['imap-smtp-ipv6']
+    host = self.getConnectionDict(account.server)['imap-smtp-ipv6']
     sock = socket.create_connection((host, 4190), timeout=30)
 
     def recv_response():
@@ -1153,8 +1147,8 @@ class E2E(E2ETestCase):
     recv_response()  # post-TLS capabilities
 
     creds = base64.b64encode(
-      b'\0' + mailserver.testmail.encode()
-      + b'\0' + self.testmail_password.encode()
+      b'\0' + account.mail.encode()
+      + b'\0' + account.password.encode()
     ).decode()
     send(f'AUTHENTICATE "PLAIN" "{creds}"')
     resp = recv_response()
@@ -1174,6 +1168,13 @@ class E2E(E2ETestCase):
 
     send('LOGOUT')
     sock.close()
+
+  def check_from_header(self, msg, expected_name, expected_sender):
+    self.assertEqual(
+      [(a.display_name, a.addr_spec)
+       for x in msg.get_all('From') for a in x.addresses],
+      [(expected_name, expected_sender)],
+    )
 
   def test_servers(self):
     for server in self.mail_servers:
@@ -1340,11 +1341,17 @@ class E2E(E2ETestCase):
   def test_sieve_redirect(self):
     """Upload via ManageSieve on mail2 the sieve script that SnappyMail
     generates for a forwarding rule, send from mail1, and verify that the
-    mail arrives at mail3 with the header that bin/dovecot-sendmail edits."""
+    mail arrives at mail3 with the header that bin/dovecot-sendmail edits.
+    Also upload a redirect from mail3 to mail1, and verify the mail that
+    arrives at mail1."""
     mail1, mail2, mail3 = self.mail_servers
-    self._managesieve(mail2, 'redirect', 'redirect "%s";\n' % mail3.testmail)
-    self.addCleanup(self._managesieve, mail2, None, None)
-
+    self._managesieve(
+      mail2.test, 'redirect', 'redirect "%s";\n' % mail3.testmail)
+    self.addCleanup(self._managesieve, mail2.test, None, None)
+    self._managesieve(
+      mail3.test, 'redirect',
+      'require "copy";\nredirect :copy "%s";\n' % mail1.testmail)
+    self.addCleanup(self._managesieve, mail3.test, None, None)
     body = "Sieve redirect via ManageSieve test"
     # The display name is encoded and contains a comma.
     self.send_email(mail1.test, mail2.test, body, header=(
@@ -1355,9 +1362,52 @@ class E2E(E2ETestCase):
       [(a.display_name, a.addr_spec) for a in msg['Reply-To'].addresses],
       [('Müller, Hans', mail1.testmail)],
     )
-    self.assertEqual(msg.get_all('From'), [mail2.testmail])
+    self.check_from_header(
+      msg,
+      'Müller, Hans (%s) via' % mail1.testmail.replace('@', ' at '),
+      mail2.testmail)
     self.assertEqual(msg.get_all('X-Forwarded-To'), [mail3.testmail])
     self.assertIn("Return-Path: <%s>" % mail2.testmail, mailmsg)
+    mailmsg = self.check_inbox(mail1.test, body)
+    msg = email.message_from_string(mailmsg, policy=email.policy.default)
+    self.assertEqual(
+      [(a.display_name, a.addr_spec) for a in msg['Reply-To'].addresses],
+      [('Müller, Hans', mail1.testmail)],
+    )
+    self.check_from_header(
+      msg,
+      'Müller, Hans (%s) via (%s) via' % (
+        mail1.testmail.replace('@', ' at '),
+        mail2.testmail.replace('@', ' at ')),
+      mail3.testmail)
+    self.assertEqual(
+      msg.get_all('X-Forwarded-To'), [mail1.testmail, mail3.testmail])
+    self.assertIn("Return-Path: <%s>" % mail3.testmail, mailmsg)
+
+  def test_sieve_redirect_same_domain(self):
+    """Upload via ManageSieve on mail1.bob the sieve script that SnappyMail
+    generates for a forwarding rule, send from mail1.alice, and verify that the
+    mail arrives at mail1.eve with the header that bin/dovecot-sendmail edits."""
+    mail = self.mail_servers[-1]
+    alice, bob, eve = mail.alice, mail.bob, mail.eve
+    self.activate_mail_account(alice, 'alice456')
+    self.activate_mail_account(bob, 'bob789')
+    self.activate_mail_account(eve, 'eve123')
+    self._managesieve(bob, 'redirect', 'redirect "%s";\n' % eve.mail)
+    self.addCleanup(self._managesieve, bob, None, None)
+
+    body = "Sieve redirect via ManageSieve test from Alice to Bob"
+    self.send_email(alice, bob, body, header=(
+      'From: Alice <%s>\n' % alice.mail))
+    mailmsg = self.check_inbox(eve, body)
+    msg = email.message_from_string(mailmsg, policy=email.policy.default)
+    self.check_from_header(msg, 'Alice (%s) via' % alice.mail, bob.mail)
+
+    body = "Sieve redirect via ManageSieve test from ''"
+    self.send_email(alice, bob, body, header=('From: %s\n' % alice.mail))
+    mailmsg = self.check_inbox(eve, body)
+    msg = email.message_from_string(mailmsg, policy=email.policy.default)
+    self.check_from_header(msg, '%s via' % alice.mail, bob.mail)
 
   def test_sieve_redirect_two_rules(self):
     """Two forwarding rules of mail2 match the same mail. Each recipient
@@ -1378,8 +1428,8 @@ class E2E(E2ETestCase):
       'mail3': mail3.testmail,
       'external': external.testmail,
     }
-    self._managesieve(mail2, 'redirect', sieve_script)
-    self.addCleanup(self._managesieve, mail2, None, None)
+    self._managesieve(mail2.test, 'redirect', sieve_script)
+    self.addCleanup(self._managesieve, mail2.test, None, None)
 
     body = "Sieve redirect with two rules test"
     self.send_email(mail1.test, mail2.test, body,
@@ -1387,7 +1437,8 @@ class E2E(E2ETestCase):
     for account in (mail3.test, external.test):
       msg = email.message_from_string(
         self.check_inbox(account, body), policy=email.policy.default)
-      self.assertEqual(msg.get_all('From'), [mail2.testmail])
+      self.check_from_header(
+        msg, '%s via' % mail1.testmail.replace('@', ' at '), mail2.testmail)
       self.assertEqual(msg.get_all('Reply-To'), [mail1.testmail])
       self.assertEqual(msg.get_all('X-Forwarded-To'), [account.mail])
     msg = email.message_from_string(
@@ -1399,13 +1450,13 @@ class E2E(E2ETestCase):
   def test_sieve_redirect_to_author(self):
     """mail2 redirects to all its members, like a shared address. The
     author of the mail is a member, and does not get the mail back. The
-    other member gets the mail."""
+    other member get the mail."""
     mail1, mail2, mail3 = self.mail_servers
     # The redirect to the author comes first, so that its mail goes out
     # before the mail that check_inbox waits for.
-    self._managesieve(mail2, 'redirect', 'redirect "%s";\nredirect "%s";\n'
+    self._managesieve(mail2.test, 'redirect', 'redirect "%s";\nredirect "%s";\n'
       % (mail1.testmail, mail3.testmail))
-    self.addCleanup(self._managesieve, mail2, None, None)
+    self.addCleanup(self._managesieve, mail2.test, None, None)
 
     body = "Sieve redirect to author test"
     self.send_email(mail1.test, mail2.test, body,

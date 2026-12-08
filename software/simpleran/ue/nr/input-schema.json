@@ -8,6 +8,13 @@
     "ue_type": {
       "$ref": "../../ue/common.json#/$defs/ue_type",
       "const": "nr"
+    },
+    "redcap": {
+      "title": "RedCap",
+      "description": "Make the UE a RedCap (Rel-17) or eRedCap (Rel-18) UE.",
+      "type": "string",
+      "enum": ["none", "redcap", "eredcap"],
+      "default": "none"
     }
   }
 }

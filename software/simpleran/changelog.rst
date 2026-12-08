@@ -1,6 +1,12 @@
 Changelog
 =========
 
+Version 1.0.535 (2026-12-08)
+-------------
+
+* Add RedCap and eRedCap support
+* Make the software release more resilient to power cuts by using atomic writes on all file writes
+
 Version 1.0.530 (2026-11-23)
 -------------
 

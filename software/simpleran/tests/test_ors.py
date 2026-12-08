@@ -214,7 +214,27 @@ for s in "cell1 nodeb management".split(" "):
     gnb_param_dict1.setdefault(s, {}).update(gnb_param_dict.get(s, {}))
     gnb_param_dict2.setdefault(s, {}).update(gnb_param_dict.get(s, {}))
 
-for d in [enb_param_dict, gnb_param_dict1, gnb_param_dict2]:
+# gNB cell without ssb_nr_arfcn: the SSB, CORESET#0 and RedCap BWP positions
+# are computed. With 30 MHz the RedCap BWP does not start at the first RB.
+gnb_param_dict_redcap = json.loads(json.dumps(gnb_param_dict2))
+del gnb_param_dict_redcap['cell1']['ssb_nr_arfcn']
+gnb_param_dict_redcap['cell1'].update({
+    'dl_nr_arfcn': 380000,
+    'nr_bandwidth': "30 MHz",
+    'enable_redcap': True,
+})
+
+# gNB cell without ssb_nr_arfcn, with a TDD configuration that sets a CORESET#0
+# of 48 RB and 1 symbol: the SSB position must allow this CORESET#0
+gnb_param_dict_coreset0 = json.loads(json.dumps(gnb_param_dict2))
+del gnb_param_dict_coreset0['cell1']['ssb_nr_arfcn']
+gnb_param_dict_coreset0['cell1'].update({
+    'dl_nr_arfcn': 380000,
+    'nr_bandwidth': "20 MHz",
+    'tdd_ul_dl_config': 'DS         (1ms, 1DL/0UL), S-slot=0DL:2GP:12UL, minimum latency, balanced downlink and uplink, no TRS',
+})
+
+for d in [enb_param_dict, gnb_param_dict1, gnb_param_dict2, gnb_param_dict_redcap, gnb_param_dict_coreset0]:
     d['testing']  = True
     d['lte_mock'] = True
     # a real lteenb on the test node can use the default com_ws_port 9001
@@ -389,6 +409,57 @@ class TestGNBParameters2(ORSTestCase):
     self.assertEqual(int(tdd_config['dl_symbols']), 2)
     self.assertEqual(int(tdd_config['ul_slots']), 6)
     self.assertEqual(int(tdd_config['ul_symbols']), 10)
+
+
+class TestGNBParametersRedCap(ORSTestCase):
+  @classmethod
+  def getInstanceParameterDict(cls):
+    return {'_': json.dumps(gnb_param_dict_redcap)}
+  @classmethod
+  def getInstanceSoftwareType(cls):
+    return "enb-gnb"
+  def test_gnb_conf(self):
+    conf = load_yaml_conf(self.slap, 'enb')
+    cell = conf['nr_cell_list'][0]
+    self.assertEqual(cell['dl_nr_arfcn'], 380000)
+    self.assertEqual(cell['bandwidth'], 30)
+    # Values that Amarisoft lteenb selects for this cell
+    self.assertEqual(cell['ssb_nr_arfcn'], 379010)
+    self.assertEqual(cell['pdcch']['coreset0_index'], 10)
+    # CORESET#0 has 48 RB, from RB 3 of the carrier
+    self.assertEqual(cell['dl_bwp'][0]['dl_bwp_rb_start'], 3)
+    self.assertEqual(cell['dl_bwp'][0]['dl_bwp_l_crb'], 51)
+    self.assertEqual(cell['ul_bwp'][0]['ul_bwp_rb_start'], 3)
+    self.assertEqual(cell['redcap_ue']['initial_dl_bwp_id'], 1)
+
+    connection_parameters = self.computer_partition.getConnectionParameterDict()
+    connection_parameters = json.loads(connection_parameters['_'])
+    self.assertEqual(connection_parameters['RADIO.ssb-nr-arfcn'], '379010')
+
+
+class TestGNBParametersCoreset0(ORSTestCase):
+  @classmethod
+  def getInstanceParameterDict(cls):
+    return {'_': json.dumps(gnb_param_dict_coreset0)}
+  @classmethod
+  def getInstanceSoftwareType(cls):
+    return "enb-gnb"
+  def test_gnb_conf(self):
+    conf = load_yaml_conf(self.slap, 'enb')
+    cell = conf['nr_cell_list'][0]
+    self.assertEqual(cell['dl_nr_arfcn'], 380000)
+    self.assertEqual(cell['bandwidth'], 20)
+    # The lowest SSB position for a CORESET#0 of 48 RB. The SSB position for
+    # the default CORESET#0 of 24 RB is 379010
+    self.assertEqual(cell['ssb_nr_arfcn'], 379970)
+    # lteenb selects the CORESET#0 offset
+    self.assertEqual(cell['pdcch']['n_rb_coreset0'], 48)
+    self.assertEqual(cell['pdcch']['n_symb_coreset0'], 1)
+    self.assertNotIn('coreset0_index', cell['pdcch'])
+
+    connection_parameters = self.computer_partition.getConnectionParameterDict()
+    connection_parameters = json.loads(connection_parameters['_'])
+    self.assertEqual(connection_parameters['RADIO.ssb-nr-arfcn'], '379970')
 
 
 class TestCoreNetworkParameters(ORSTestCase):

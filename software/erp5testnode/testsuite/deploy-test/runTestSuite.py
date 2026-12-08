@@ -12,6 +12,9 @@ import json
 
 SLEEP_TIME = 15
 TRY_AMOUNT = 3600
+# The frontend in the VM serves the site on this domain: sslip.io resolves
+# it to 10.0.2.15, the address of the VM in the KVM network.
+TEST_ACCESS_DOMAIN = '10.0.2.15.sslip.io'
 
 
 def waitForSite(partition_path):
@@ -110,6 +113,43 @@ def waitForSite(partition_path):
   return status_dict
 
 
+class UnitTestSuite(testsuite.TestSuite):
+  """Run "python -m unittest discover -v" in the directories of
+  egg_test_path_dict, keyed by the name displayed in the test result.
+
+  It replaces EggTestSuite, which erp5.util does not provide anymore.
+  """
+  def getTestList(self):
+    return list(self.egg_test_path_dict)
+
+  def run(self, test):
+    print(test)
+    try:
+      status_dict = self.spawn(
+          self.python_interpreter, '-m', 'unittest', 'discover', '-v',
+          cwd=self.egg_test_path_dict[test],
+          SLAPOS_TEST_SHARED_PART_LIST=self.shared_part_list,
+          SLAPOS_TEST_LOG_DIRECTORY=self.log_directory)
+    except testsuite.SubprocessError as e:
+      status_dict = e.status_dict
+    test_log = status_dict['stderr']
+    search = self.RUN_RE.search(test_log)
+    if search:
+      groupdict = search.groupdict()
+      status_dict.update(duration=float(groupdict['seconds']),
+                         test_count=int(groupdict['all_tests']))
+    search = self.STATUS_RE.search(test_log)
+    if search:
+      groupdict = search.groupdict()
+      status_dict.update(
+          error_count=int(groupdict.get('errors') or 0),
+          failure_count=int(groupdict['failures'] or 0)
+                        + int(groupdict['unexpected_successes'] or 0),
+          skip_count=int(groupdict['skips'] or 0)
+                     + int(groupdict['expected_failures'] or 0))
+    return status_dict
+
+
 def main():
   logger = logging.getLogger()
   logger.addHandler(logging.StreamHandler(sys.stdout))
@@ -147,13 +187,17 @@ def main():
       '--python_interpreter',
       help="Path to python interpreter used to run the test suite"
   )
+  parser.add_argument(
+      '--userhosts',
+      help="Path to libuserhosts.so, used to resolve the test domain to "
+           "the IPv4 of the partition"
+  )
 
   args = parser.parse_args()
 
   revision = args.revision
   test_suite_title = args.test_suite_title or args.test_suite
-  # TODO: rewrite this unsing nxdtest, EggTestSuite no longer exist in erp5.util
-  suite = testsuite.EggTestSuite(
+  suite = UnitTestSuite(
       1, test_suite=args.test_suite, node_quantity=args.node_quantity,
       python_interpreter=args.python_interpreter,
       shared_part_list=os.environ.get('SLAPOS_TEST_SHARED_PART_LIST', ''),
@@ -165,10 +209,20 @@ def main():
   access_url_http = None
   access_url_https = None
   if args.partition_ipv4:
-    access_url_http = 'http://%s:10080' % (args.partition_ipv4,)
-    access_url_https = 'https://%s:10443' % (args.partition_ipv4,)
+    # The KVM forwards the ports 10080 and 10443 of the partition IPv4 to
+    # the ports 80 and 443 of the VM. The tests access the site with the
+    # domain served by the frontend, and userhosts resolves this domain
+    # to the partition IPv4 in the processes of the tests.
+    access_url_http = 'http://%s:10080' % (TEST_ACCESS_DOMAIN,)
+    access_url_https = 'https://%s:10443' % (TEST_ACCESS_DOMAIN,)
     os.environ['TEST_ACCESS_URL_HTTP'] = access_url_http
     os.environ['TEST_ACCESS_URL_HTTPS'] = access_url_https
+    hosts_file = tempfile.NamedTemporaryFile(mode='w', suffix='-hosts')
+    hosts_file.write('%s %s\n' % (args.partition_ipv4, TEST_ACCESS_DOMAIN))
+    hosts_file.flush()
+    os.environ['HOSTS_FILE'] = hosts_file.name
+    os.environ['LD_PRELOAD'] = ' '.join(filter(None, (
+        os.environ.get('LD_PRELOAD'), args.userhosts)))
   distributor = taskdistribution.TaskDistributor(
       args.master_url,
       logger=logger)
