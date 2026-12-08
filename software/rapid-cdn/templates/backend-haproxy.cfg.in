@@ -5,6 +5,8 @@ global
   tune.bufsize 65536
   tune.http.logurilen 16384
   log {{ configuration['log-socket'] }} len 65535 local0
+  stats socket unix@{{ configuration['stats-socket-name'] }} level admin
+  server-state-file {{ configuration['server-state-file'] }}
 
 {#- Backend hostnames are resolved only by DNS, by haproxy in the background
     and periodically: starting never waits on the resolver, and a name which
@@ -38,6 +40,7 @@ defaults
   retry-on conn-failure empty-response response-timeout
   {#- A server whose name is not resolved yet starts without address #}
   default-server init-addr last,none resolvers rapid-cdn resolve-prefer ipv4
+  load-server-state-from-file global
 {%- if configuration.get('error-pages-dir') %}
 {%-   for code in ['400', '408', '500', '502', '503', '504'] %}
   errorfile {{ code }} {{ configuration['error-pages-dir'] }}/cluster/{{ code }}.http

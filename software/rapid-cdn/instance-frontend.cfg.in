@@ -60,6 +60,7 @@ parts =
   logrotate-entry-backend-haproxy
   backend-haproxy
   backend-haproxy-graceful
+  cron-entry-backend-haproxy-save-server-state
   promise-backend-haproxy-http
   promise-backend-haproxy-https
   promise-backend-haproxy-configuration
@@ -855,7 +856,13 @@ config-port = ${backend-haproxy-configuration:https-port}
 file = ${directory:etc}/backend-haproxy.cfg
 pid-file = ${directory:run}/backend-haproxy.pid
 log-socket = ${backend-haproxy-rsyslogd-config:log-socket}
-graceful-command = ${backend-haproxy-validate:output} && kill -USR2 $(cat ${:pid-file})
+# the stats socket path is relative, as a socket path is limited to 97
+# characters and partition paths can be longer
+stats-socket-name = backend-haproxy.sock
+server-state-file = ${directory:run}/backend-haproxy.state
+# the state saved before the reload gives the new worker the resolved
+# addresses; a failed save keeps the previous state and does not stop the reload
+graceful-command = ${backend-haproxy-validate:output} && { ${backend-haproxy-save-server-state:wrapper-path} || :; kill -USR2 $(cat ${:pid-file}); }
 http-port = ${configuration:backend-haproxy-http-port}
 https-port = ${configuration:backend-haproxy-https-port}
 # Caucase related configuration
@@ -901,6 +908,7 @@ inline =
 {%- if slapparameter_dict['expert-backend-allow-downgrade-ssl'] %}
   export OPENSSL_CONF=${software-release-path:template-backend-openssl-ssl-downgrade}
 {%- endif %}
+  cd ${directory:run}
   exec ${:backend-haproxy} -f ${backend-haproxy-configuration:file} "$@"
 
 [backend-haproxy]
@@ -909,6 +917,19 @@ command-line = ${backend-haproxy-wrapper:output}
 wrapper-path = ${directory:service}/backend-haproxy
 hash-files = ${backend-haproxy-wrapper:output}
 hash-existing-files = ${buildout:directory}/software_release/buildout.cfg
+
+[backend-haproxy-save-server-state]
+recipe = slapos.cookbook:wrapper
+command-line = {{ software_parameter_dict['haproxy_save_server_state'] }} ${directory:run}/${backend-haproxy-configuration:stats-socket-name} ${backend-haproxy-configuration:server-state-file}
+wrapper-path = ${directory:bin}/backend-haproxy-save-server-state
+
+# a cold start, with the resolver down, finds recent addresses
+[cron-entry-backend-haproxy-save-server-state]
+recipe = slapos.cookbook:cron.d
+cron-entries = ${directory:etc}/cron.d
+name = backend-haproxy-save-server-state
+frequency = */5 * * * *
+command = ${backend-haproxy-save-server-state:wrapper-path}
 
 [backend-haproxy-rsyslogd-lazy-graceful]
 < = jinja2-template-base

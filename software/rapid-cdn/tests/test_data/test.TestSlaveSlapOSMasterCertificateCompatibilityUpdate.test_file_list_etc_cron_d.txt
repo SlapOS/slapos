@@ -11,6 +11,7 @@ T-2/etc/cron.d/logrotate
 T-2/etc/cron.d/monitor-configurator
 T-2/etc/cron.d/monitor-state
 T-2/etc/cron.d/monitor_collect
+T-3/etc/cron.d/backend-haproxy-save-server-state
 T-3/etc/cron.d/logrotate
 T-3/etc/cron.d/monitor-configurator
 T-3/etc/cron.d/monitor-state

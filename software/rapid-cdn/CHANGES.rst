@@ -20,6 +20,16 @@ Unreleased
 
 Changes on ``master`` since 1.0.531 (`compare <https://lab.nexedi.com/nexedi/slapos/-/compare/1.0.531...master>`__).
 
+backend-haproxy keeps backend addresses across reloads and restarts
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+backend-haproxy saves the resolved backend addresses to
+``var/run/backend-haproxy.state`` before each reload and every 5 minutes, and
+loads them when it starts. After a reload or a restart, backends given by
+hostname are served at once, also when the resolver does not answer.
+(`!2337 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2337>`__)
+
 Backend hostnames no longer delay the start of backend-haproxy
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 **[operator]**

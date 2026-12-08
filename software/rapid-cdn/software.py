@@ -215,6 +215,30 @@ def haproxy_master_reload():
     time.sleep(1)
 
 
+def haproxy_save_server_state():
+  stats_socket, state_file = sys.argv[1:]
+  os.chdir(os.path.dirname(stats_socket))
+  client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+  client.settimeout(30)
+  client.connect(os.path.basename(stats_socket))
+  client.sendall(b'show servers state\n')
+  client.shutdown(socket.SHUT_WR)
+  response = b''
+  while True:
+    chunk = client.recv(65536)
+    if not chunk:
+      break
+    response += chunk
+  client.close()
+  response = response.decode(errors='replace')
+  # the first line is the format version; anything else is an error message,
+  # which must not replace the last good state
+  if response.splitlines()[:1] != ['1']:
+    print(response)
+    sys.exit(1)
+  _atomic_write(state_file, response)
+
+
 def caucase_csr_sign_check():
   ca_url, ca_crt, user_key = sys.argv[1:]
   if len(_get_caucase_csr_list(ca_url, ca_crt, user_key)) != 0:

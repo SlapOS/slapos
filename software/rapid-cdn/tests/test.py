@@ -504,6 +504,8 @@ class TestDataMixin(object):
     self._test_file_list(['var', 'run'], [
       # can't be sure regarding its presence
       'frontend_haproxy_configuration_last_state',
+      # written by the graceful reload or by cron
+      'backend-haproxy.state',
       'validate_configuration_state_signature',
       # atomic-write temp, present only between write and rename
       '.tmp',
@@ -9625,6 +9627,28 @@ class TestSlaveBackendResolution(SlaveHttpFrontendTestCase):
     for name, (host, option) in server_dict.items():
       self.assertNotIn('init-addr', option.split(), name)
       self.assertNotIn('resolvers', option.split(), name)
+
+  def test_server_state_saved(self):
+    self.assertRegex(
+      self._get_backend_haproxy_configuration(),
+      r'(?m)^  load-server-state-from-file global$')
+    partition_path = os.path.join(
+      self.instance_path, self.getPartitionId('caddy-frontend-1'))
+    self.assertTrue(os.path.exists(os.path.join(
+      partition_path, 'etc', 'cron.d', 'backend-haproxy-save-server-state')))
+    state_file = os.path.join(
+      partition_path, 'var', 'run', 'backend-haproxy.state')
+    if os.path.exists(state_file):
+      os.unlink(state_file)
+    return_code, output = subprocess_status_output([os.path.join(
+      partition_path, 'bin', 'backend-haproxy-save-server-state')])
+    self.assertEqual(0, return_code, output)
+    with open(state_file) as fh:
+      line_list = fh.read().splitlines()
+    self.assertEqual('1', line_list[0])
+    self.assertEqual(
+      sorted(self.getBackendServerDict()),
+      sorted(q.split()[3] for q in line_list[2:] if q))
 
   def getTrafficProcessInfoList(self):
     # services are named <name>-<hash>-on-watch

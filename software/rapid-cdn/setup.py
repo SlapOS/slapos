@@ -21,6 +21,7 @@ setup(
       'smart-caucase-signer = software:smart_sign',
       'caucase-csr-sign-check = software:caucase_csr_sign_check',
       'haproxy-master-reload = software:haproxy_master_reload',
+      'haproxy-save-server-state = software:haproxy_save_server_state',
       'rapid-cdn-error-page-manager = software:error_page_manager_main',
       'rapid-cdn-error-page-updater = software:error_page_updater_main',
       'rapid-cdn-error-page-seed = software:error_page_seed_main'
