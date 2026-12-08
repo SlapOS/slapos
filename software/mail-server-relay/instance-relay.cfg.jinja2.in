@@ -1270,6 +1270,7 @@ inline =
       Retry_Limit     50
       tls             on
       tls.verify      off
+      Retain_Metadata_In_Forward_Mode False
 
 [relay-fluentbit-service]
 recipe = slapos.cookbook:wrapper
