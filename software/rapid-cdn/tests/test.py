@@ -6468,11 +6468,22 @@ class TestSlave(SlaveHttpFrontendTestCase, TestDataMixin, AtsMixin):
     self, path_stem, tokens, refetch_tokens,
     expected_survivors, expected_evicted):
     last_survivors, last_evicted = None, None
+    last_attempt = self._variant_capacity_max_attempts - 1
     for attempt in range(self._variant_capacity_max_attempts):
       path = '%s-attempt-%d' % (path_stem, attempt)
-      parameter_dict = self._primeVariantsAndReconfigure(path, tokens)
-      last_survivors, last_evicted = self._classifyVariants(
-        parameter_dict, path, refetch_tokens)
+      try:
+        parameter_dict = self._primeVariantsAndReconfigure(path, tokens)
+        last_survivors, last_evicted = self._classifyVariants(
+          parameter_dict, path, refetch_tokens)
+      except CurlException as e:
+        # The frontend can close an HTTP/3 connection during the request
+        # (curl 55 or 56, e.g. ngtcp2 ERR_DRAINING). The cache state is
+        # then unknown, so redo the attempt on a fresh path.
+        if attempt == last_attempt or e.command_returncode not in (55, 56):
+          raise
+        self.logger.warning(
+          'Attempt %d of %s lost a connection: %s', attempt, path_stem, e)
+        continue
       if (last_survivors == expected_survivors
           and last_evicted == expected_evicted):
         return
