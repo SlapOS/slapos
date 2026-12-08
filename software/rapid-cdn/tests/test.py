@@ -9428,6 +9428,113 @@ class TestKedifaUpdaterReload(SlaveHttpFrontendTestCase):
         fakeHTTPSResult(parameter_dict['domain'], 'test-path').certificate)
 
 
+class TestKedifaReservation(SlaveHttpFrontendTestCase):
+  key_id_regex = r'^[a-z0-9]{32}$'
+
+  @classmethod
+  def getInstanceParameterDict(cls):
+    return {
+      '_': json.dumps({
+        'domain': 'example.com',
+        'port': HTTPS_PORT,
+        'plain_http_port': HTTP_PORT,
+        'kedifa_port': KEDIFA_PORT,
+        'caucase_port': CAUCASE_PORT,
+      })
+    }
+
+  @classmethod
+  def getSlaveParameterDictDict(cls):
+    return {'reservation': {'url': cls.backend_url}}
+
+  def getReservationDirectory(self):
+    reservation_directory, = glob.glob(os.path.join(
+      self.instance_path, '*', 'srv', 'reservation'))
+    return reservation_directory
+
+  def getReservationSection(self, section):
+    installed_cfg = configparser.ConfigParser(strict=False, interpolation=None)
+    # the partition records its parts in .installed-<name>.cfg
+    installed_cfg.read(glob.glob(os.path.join(
+      os.path.dirname(os.path.dirname(self.getReservationDirectory())),
+      '.installed*.cfg')))
+    return installed_cfg[section]
+
+  def assertKeyId(self, filename):
+    with open(filename) as fh:
+      key_id = fh.read()
+    self.assertRegex(key_id, self.key_id_regex)
+    return key_id
+
+  def test_failed_reservation_not_stored(self):
+    section = 'master-auth-random-generate'
+    section_dict = self.getReservationSection(section)
+    command = section_dict['command']
+    reservation = section_dict['file']
+    self.assertIn(reservation, command)
+    with tempfile.TemporaryDirectory() as tmpdir:
+      tmp_reservation = os.path.join(tmpdir, section)
+      command = command.replace(reservation, tmp_reservation)
+      for failure, failing_command in [
+        # kedifa answers 401 with an empty body to a client without certificate
+        ('http-error', re.sub(r'--cert \S+', '', command)),
+        ('connection-error', command.replace(
+          ']:%s/' % (KEDIFA_PORT,), ']:1/')),
+      ]:
+        self.assertNotEqual(command, failing_command)
+        subprocess.call(['sh', '-c', failing_command])
+        self.assertEqual([], os.listdir(tmpdir), failure)
+      subprocess.call(['sh', '-c', command])
+      self.assertEqual([section], os.listdir(tmpdir))
+      self.assertKeyId(tmp_reservation)
+
+  def test_invalid_reservation_replaced(self):
+    reservation_directory = self.getReservationDirectory()
+    master_reservation = os.path.join(
+      reservation_directory, 'master-auth-random-generate')
+    slave_reservation, = [
+      q for q in glob.glob(os.path.join(
+        reservation_directory, '*-auth-random-generate'))
+      if q != master_reservation]
+    # empty, as left by a failed reservation of older releases
+    with open(slave_reservation, 'w'):
+      pass
+    with open(master_reservation, 'w') as fh:
+      fh.write('NotAKeyId\n')
+
+    # the kedifa partition is processed again only when something changes,
+    # like an upgrade of the software release does
+    self.slap._force_slapos_node_instance_all = True
+    try:
+      self.slap.waitForInstance(self.instance_max_retry)
+    finally:
+      self.slap._force_slapos_node_instance_all = False
+    for _ in range(2):
+      self.slap.waitForInstance(self.instance_max_retry)
+    self.waitForKeyDownloadUrl()
+
+    slave_key_id = self.assertKeyId(slave_reservation)
+    master_key_id = self.assertKeyId(master_reservation)
+    base = 'https://[%s]:%s/' % (self.kedifa_ipv6, KEDIFA_PORT)
+
+    parameter_dict = self.requestSlaveInstance(
+      'reservation', self.getSlaveParameterDictDict()['reservation']
+    ).getConnectionParameterDict()
+    parameter_dict = self.parseParameterDict(parameter_dict)
+    self.assertEqual(
+      base + slave_key_id + '/generateauth',
+      parameter_dict['key-generate-auth-url'])
+    self.assertEqual(
+      base + slave_key_id + '?auth=', parameter_dict['key-upload-url'])
+
+    parameter_dict = self.parseConnectionParameterDict()
+    self.assertEqual(
+      base + master_key_id + '/generateauth',
+      parameter_dict['master-key-generate-auth-url'])
+    self.assertEqual(
+      base + master_key_id + '?auth=', parameter_dict['master-key-upload-url'])
+
+
 class TestFrontendReloadHttp3(SlaveHttpFrontendTestCase):
   @classmethod
   def getInstanceParameterDict(cls):

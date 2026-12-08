@@ -33,6 +33,17 @@ that were not at fault. The promise moved to the node monitoring instance
 instance.
 (`!2167 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2167>`__)
 
+Failed key reservations are retried
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The kedifa partition stores the key id of a slave or of the master only when
+kedifa returns a valid key id. A failed reservation is retried at the next run.
+An empty reservation, left by a failed reservation of an earlier release, is
+replaced automatically. Before, such a slave had key URLs without a key id, and
+on 1.0.516 and later the ``slave-key-download-url-ready-promise`` of the master
+partition stayed in failure.
+
 1.0.531 (2026-11-30)
 --------------------
 
