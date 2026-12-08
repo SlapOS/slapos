@@ -494,7 +494,7 @@ class ORSTest(WebsocketTestClass):
                 self.power_on(ue_id)
                 time.sleep(10)
                 result = self.ue_get()
-                if DEBUG and "pdn_list" not in result or "ipv4" not in result["pdn_list"][0]:
+                if DEBUG and ("pdn_list" not in result or "ipv4" not in result["pdn_list"][0]):
                     self.logger.info("UE did not connect, sleeping 20 minutes...")
                     time.sleep(1200)
                 self.assertIn("pdn_list", result, "UE didn't connect")
