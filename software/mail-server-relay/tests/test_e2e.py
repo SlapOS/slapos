@@ -43,7 +43,7 @@ import urllib.request
 from slapos.testing.testcase import (
   makeModuleSetUpAndTestCaseClass,
   installSoftwareUrlList,
-  _serveSoftwareURL,
+  softwareAsURL,
 )
 
 
@@ -108,12 +108,6 @@ class E2ETestCase(SlapOSInstanceTestCase):
   @classmethod
   def getConnectionDict(cls, instance):
     return unwrap(instance.getConnectionParameterDict())
-
-  @classmethod
-  def servedSoftwareURL(cls, sr_url):
-    if cls._serve_software_from_url:
-      return _serveSoftwareURL(sr_url)[0]
-    return sr_url
 
   @classmethod
   def requestRelayCluster(
@@ -208,7 +202,7 @@ class E2ETestCase(SlapOSInstanceTestCase):
       # account = cls.slap.request(
       # wkrd standalone over-disallowing any filter_kw
       account = cls.slap._slap.registerOpenOrder().request(
-        software_release=cls.servedSoftwareURL(EMAIL_SR),
+        software_release=softwareAsURL(EMAIL_SR),
         partition_reference=mail,
         partition_parameter_kw=serialize(parameters),
         filter_kw={'instance_guid': mailserver.getInstanceGuid()},
