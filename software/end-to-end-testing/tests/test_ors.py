@@ -946,8 +946,8 @@ class ORSTest(WebsocketTestClass):
                   "dl_nr_arfcn": 380001,
                 },
             },
-            'the DL frequency must be a multiple of 100 kHz',
-            '0-ERROR.amarisoft',
+            'DL frequency of NR-ARFCN=380001 is not a multiple of 100 kHz',
+            '0-ERROR.CELL.cell1',
         )
 
     def test_invalid_param_lte_freq0(self):
