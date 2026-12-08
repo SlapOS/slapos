@@ -16,7 +16,8 @@ RESET              = True       # Disable this if you already have the services 
 LOCK               = False      # Disable to run tests faster, activates lock mechanism to prevent conflict if two tests run at the same time on the same services
 DEBUG              = False      # Sleep for 20 minutes after failure to give time to debug
 MAX_RETRY          = 3          # Max retries to connect UE after services have been checked
-RERUN_TEST         = 1767374328 # Increase to force test suite to run test again
+RERUN_TEST         = 1767374329 # Increase to force test suite to run test again
+ONLY_TESTS         = [] # Set test names to run only these tests while debugging
 
 RESET_DONE = False
 
@@ -424,6 +425,11 @@ class WebsocketTestClass(e2e.EndToEndTestCase):
         self.ue_recv()
 
 class ORSTest(WebsocketTestClass):
+
+    def setUp(self):
+        super().setUp()
+        if ONLY_TESTS and self._testMethodName not in ONLY_TESTS:
+            self.skipTest("Not in ONLY_TESTS")
 
     def wait_until_ready(self, nr, dl_arfcn, wait_ue=True, wait_core_network=True):
 
