@@ -1,4 +1,4 @@
-import asyncio, hashlib, hmac, json, os, shutil, string, subprocess, sys, textwrap, websockets
+import asyncio, hashlib, hmac, json, os, stat, string, subprocess, sys, tempfile, textwrap, websockets
 import xbuildout
 from slapos.recipe.librecipe import GenericBaseRecipe, generateHashFromFiles
 
@@ -36,6 +36,43 @@ async def websocket_quit(uri, password, ignore_error=False):
             TimeoutError) as e:
         if not ignore_error:
             raise e
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def atomic_write(path, data, mode=None, tmp_dir=None):
+    # Write data to a temporary file, sync it, then rename it over path, so
+    # that a power cut leaves either the old or the new content of path.
+    # tmp_dir must be on the same filesystem as path.
+    if isinstance(data, str):
+        data = data.encode()
+    directory = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=tmp_dir or directory,
+      prefix='.' + os.path.basename(path) + '.', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+            f.flush()
+            if mode is not None:
+                os.fchmod(f.fileno(), mode)
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise
+    fsync_dir(directory)
+
+def atomic_copy(src, dst, tmp_dir=None):
+    with open(src, 'rb') as f:
+        data = f.read()
+    atomic_write(dst, data, mode=stat.S_IMODE(os.stat(src).st_mode), tmp_dir=tmp_dir)
 
 def hash_file_list(file_list):
     h = hashlib.sha256()
@@ -157,16 +194,18 @@ else:
             # Write working config files to etc
             for path in dry_config_file_list:
                 filename = os.path.basename(path)
-                shutil.copyfile(path, os.path.join(options['running-config-directory'], filename))
+                atomic_copy(path, os.path.join(options['running-config-directory'], filename))
             # Remove previous installed services
             for path in os.listdir(options['service-directory']):
                 if path.startswith(f'{amarisoft_service}-service-'):
                     os.remove(os.path.join(options['service-directory'], path))
-            # Install new service
+            fsync_dir(options['service-directory'])
+            # Install new service. The temporary file is created in bin-directory
+            # so that a file left by a power cut is never started as a service.
             for path in os.listdir(options['bin-directory']):
                 if path.startswith(f'{amarisoft_service}-service-'):
-                    shutil.copy(os.path.join(options['bin-directory'], path), os.path.join(
-                      options['service-directory'], new_service))
+                    atomic_copy(os.path.join(options['bin-directory'], path), os.path.join(
+                      options['service-directory'], new_service), tmp_dir=options['bin-directory'])
 
             # Restart amarisoft service
             if new_hash != previous_hash or (new_service not in service_list) or update_service_needed:
@@ -181,8 +220,7 @@ else:
                 # Kill previous amarisoft service
                 asyncio.run(websocket_quit(options['ws-url'], options['ws-password'], ignore_error=True))
 
-                with open(options['hash-output-file'], 'w+') as f:
-                    f.write(new_hash)
+                atomic_write(options['hash-output-file'], new_hash)
             publish['0-INFO.state'] = f'{service_name} is currently starting or already running'
     else:
         if asyncio.run(websocket_check(options['ws-url'], options['ws-password'])):
@@ -207,5 +245,4 @@ else:
     parts=
     """)
 
-with open(options['template-publish'], 'w+') as f:
-  f.write(PUBLISH_BUILDOUT)
+atomic_write(options['template-publish'], PUBLISH_BUILDOUT)

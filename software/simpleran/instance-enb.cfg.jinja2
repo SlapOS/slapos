@@ -200,8 +200,8 @@ inline =
   rm -f ${directory:log}/enb-2* ${directory:log}/gnb* ${directory:log}/enb-output.log
   # Archive current log
   stat ${:start-date} && mv ${:radio-log} ${:radio-log}.$(cat ${:start-date})
-  # Add start date
-  date +"%Y%m%d.%T" > ${:start-date}
+  # Add start date, written atomically to survive a power cut
+  date +"%Y%m%d.%T" > ${:start-date}.tmp && sync ${:start-date}.tmp && mv -f ${:start-date}.tmp ${:start-date}
 
   # Start lteenb
   {{ amarisoft['enb_dir'] }}/lteenb ${directory:etc}/enb.cfg 2>&1 >> ${:info-log}

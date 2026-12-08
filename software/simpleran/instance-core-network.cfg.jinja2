@@ -136,8 +136,8 @@ inline =
   rm -f ${directory:log}/{{ name }}-output*
   # Archive current log
   stat ${:start-date} && mv ${:{{ name }}-log} ${:{{ name }}-log}.$(cat ${:start-date})
-  # Add start date
-  date +"%Y%m%d.%T" > ${:start-date}
+  # Add start date, written atomically to survive a power cut
+  date +"%Y%m%d.%T" > ${:start-date}.tmp && sync ${:start-date}.tmp && mv -f ${:start-date}.tmp ${:start-date}
 
   # Start lte{{ name }}
   {{ amarisoft[name + '_dir'] }}/lte{{ name }} ${directory:etc}/{{ name }}.cfg 2>&1 >> ${:info-log}

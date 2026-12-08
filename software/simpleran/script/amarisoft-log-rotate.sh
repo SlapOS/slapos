@@ -30,17 +30,28 @@ if [ $# -ne 7 ] ; then
   usage ; exit 1
 fi
 
+# Write the current date to file $1 atomically: write a temporary file, sync
+# it, then rename it over $1, so that a power cut never leaves $1 truncated
+atomic_date() {
+  date +"%Y%m%d.%T" > $1.tmp && sync $1.tmp && mv -f $1.tmp $1 && sync $(dirname $1)
+}
+
 set -x
 
 while true
 do {
   # Split stdout log into smaller chunks
   if test $(du $STDOUT_LOG | cut -f1) -ge $MAX_STDOUT_LOG_KB_SIZE ; then
-    stat $START_DATE > /dev/null 2>&1 || date +"%Y%m%d.%T" > $START_DATE
-    head -c -$(($MAX_STDOUT_LOG_KB_SIZE/2))k $STDOUT_LOG > $STDOUT_LOG.$(cat $START_DATE)
+    stat $START_DATE > /dev/null 2>&1 || atomic_date $START_DATE
+    ARCHIVE=$STDOUT_LOG.$(cat $START_DATE)
+    head -c -$(($MAX_STDOUT_LOG_KB_SIZE/2))k $STDOUT_LOG > $ARCHIVE.tmp
+    sync $ARCHIVE.tmp
+    mv -f $ARCHIVE.tmp $ARCHIVE
     tail -c  $(($MAX_STDOUT_LOG_KB_SIZE/2))k $STDOUT_LOG > $STDOUT_LOG.tmp
-    mv $STDOUT_LOG.tmp $STDOUT_LOG
-    date +"%Y%m%d.%T" > $START_DATE
+    sync $STDOUT_LOG.tmp
+    mv -f $STDOUT_LOG.tmp $STDOUT_LOG
+    sync $(dirname $STDOUT_LOG)
+    atomic_date $START_DATE
   fi
 
   # Remove almost empty enb radio archive log files
