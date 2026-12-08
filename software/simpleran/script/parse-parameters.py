@@ -445,7 +445,17 @@ def ors_radio(config, publish, shared_list):
         n_rb_coreset0, _, offset = table[index]
         return n_rb_coreset0, offset
 
-    def redcap_bwp_rb_start(c):
+    def nr_latency_parameter(c):
+        # latency_parameter of the NR cell, as the TDD configuration sets it
+        if 'latency_parameter' in config[c]:
+            return config[c]['latency_parameter']
+        tdd_ul_dl_config = config[c].get('tdd_ul_dl_config')
+        if isinstance(tdd_ul_dl_config, str):
+            nr_tdd_config = NR_TDD_CONFIG_MAP[tdd_ul_dl_config]
+            return nr_tdd_config.get('latency_parameter', NR_TDD_CONFIG_MAP['default']['latency_parameter'])
+        return {}
+
+    def redcap_bwp_rb_start(c, coreset0_index):
         # First resource block of the RedCap BWP. The BWP contains CORESET#0,
         # and the SSB if possible. It starts at the first resource block of
         # CORESET#0 if possible, like the initial BWP that CORESET#0 defines:
@@ -454,7 +464,7 @@ def ors_radio(config, publish, shared_list):
         n_rb = NR_N_RB[scs][config[c]['nr_bandwidth']]
         # Same BWP size as config/enb.cfg.jinja2: 20 MHz
         l_crb = 106 if scs == 15 else 51
-        n_rb_coreset0, offset = coreset0_rb(config[c]['nr_band'], scs, config[c]['coreset0_index'])
+        n_rb_coreset0, offset = coreset0_rb(config[c]['nr_band'], scs, coreset0_index)
         def khz(nr_arfcn):
             return round(nrarfcn.frequency(nr_arfcn) * 1000)
         # Point A is the center of subcarrier 0 of CRB 0. The DL NR ARFCN is
@@ -547,13 +557,19 @@ def ors_radio(config, publish, shared_list):
                 config[c]['n_rb_dl'] = n_rb_map[config[c]['nr_bandwidth']]
 
             # SSB and CORESET#0: use the values that lteenb selects when the
-            # configuration does not set them
+            # configuration does not set them. The TDD configuration can set
+            # the number of CORESET#0 RB and symbols: then the SSB must allow
+            # this CORESET#0, and lteenb selects the CORESET#0 offset
             if 'ssb_nr_arfcn' not in config[c]:
                 bandwidth = config[c]['nr_bandwidth']
                 scs = config[c]['subcarrier_spacing']
+                latency_parameter = nr_latency_parameter(c)
+                n_rb_coreset0 = latency_parameter.get('n_rb_coreset0')
                 try:
-                    config[c]['ssb_nr_arfcn'], _ = nrarfcn.dl2ssb(dl_arfcn, band, bandwidth, scs)
-                    config[c]['coreset0_index'] = nrarfcn.coreset0_index(dl_arfcn, band, bandwidth, scs)
+                    config[c]['ssb_nr_arfcn'], _ = nrarfcn.dl2ssb(dl_arfcn, band, bandwidth, scs,
+                                                                  n_rb_coreset0=n_rb_coreset0)
+                    if n_rb_coreset0 is None and 'n_symb_coreset0' not in latency_parameter:
+                        config[c]['coreset0_index'] = nrarfcn.coreset0_index(dl_arfcn, band, bandwidth, scs)
                 except KeyError as e:
                     raise ValueError(str(e).strip("'"))
         elif config[c]['cell_type'] == 'eNB':
@@ -717,15 +733,18 @@ def ors_radio(config, publish, shared_list):
                         continue
                     config[c].setdefault(param, nr_tdd_config[param])
 
-            # The CORESET#0 parameters of latency_parameter replace coreset0_index
-            latency_parameter = config[c].get('latency_parameter', {})
-            if 'n_rb_coreset0' in latency_parameter or 'n_symb_coreset0' in latency_parameter:
-                config[c].pop('coreset0_index', None)
-
             # RedCap UEs use a 20 MHz BWP of a wider cell: it must contain CORESET#0
-            if config[c].get('enable_redcap') and config[c]['nr_bandwidth'] > 20 and \
-              'coreset0_index' in config[c]:
-                config[c]['redcap_bwp_rb_start'] = redcap_bwp_rb_start(c)
+            if config[c].get('enable_redcap') and config[c]['nr_bandwidth'] > 20:
+                index = config[c].get('coreset0_index')
+                if index is None:
+                    # CORESET#0 that lteenb selects for the SSB
+                    try:
+                        index = nrarfcn.coreset0_index(dl_arfcn, band, config[c]['nr_bandwidth'],
+                          config[c]['subcarrier_spacing'], ssb_nr_arfcn=config[c]['ssb_nr_arfcn'],
+                          n_rb_coreset0=nr_latency_parameter(c).get('n_rb_coreset0'))
+                    except KeyError as e:
+                        raise ValueError(str(e).strip("'"))
+                config[c]['redcap_bwp_rb_start'] = redcap_bwp_rb_start(c, index)
 
     def configure_cpu():
         if options['sbc-model'] == 'LE-37SU7':
