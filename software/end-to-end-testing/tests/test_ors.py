@@ -484,7 +484,7 @@ class ORSTest(WebsocketTestClass):
                 if wait_ue:
                     self.close_ue_websocket_connection()
 
-    def check_lteue_ip(self):
+    def check_lteue_ip(self, connected_check=None):
 
         retry = True
 
@@ -506,6 +506,8 @@ class ORSTest(WebsocketTestClass):
                 self.assertIn("pdn_list", result, "UE didn't connect")
                 self.assertIn("ipv4", result["pdn_list"][0], "UE didn't get IPv4")
                 self.logger.info("UE connected with ip: " + result["pdn_list"][0]["ipv4"])
+                if connected_check:
+                    connected_check()
             except (_exceptions.WebSocketConnectionClosedException, _exceptions.WebSocketBadStatusException, json.decoder.JSONDecodeError):
                 retry = True
                 self.power_off(ue_id)
@@ -690,18 +692,60 @@ class ORSTest(WebsocketTestClass):
         self.parameters["ue#cell"]["ru"]["tx_gain"] = ue_params["tx_gain"]
         self.parameters["ue#cell"]["ru"]["rx_gain"] = ue_params["rx_gain"]
 
-    def check_ue_connect(self, nr, band, rf_mode, bandwidth=None, freq=None, enb_params={}, ue_cell_params={}, check={}):
+    def check_ue_connect(self, nr, band, rf_mode, bandwidth=None, freq=None, enb_params={}, ue_cell_params={}, check={},
+                         ue_sim_params={}, connected_check=None):
 
         self.logger.info(f"Checking following configuration: 5G={nr}, {band}, {rf_mode}, {bandwidth}, {freq}")
         ue_params = self.setup_enb_gnb(nr, band, rf_mode, bandwidth,
                                        freq=freq, enb_params=enb_params, check=check)
         self.setup_ue(nr, rf_mode, ue_params, ue_cell_params)
+        self.parameters["ue#ue"].update(ue_sim_params)
 
         for ref in self.parameters:
           self.update_service(ref, "started", parameters=self.parameters[ref], lock=False)
 
         self.wait_until_ready(nr, ue_params['dl_nr_arfcn'] if nr else ue_params['dl_earfcn'])
-        self.check_lteue_ip()
+        self.check_lteue_ip(connected_check=connected_check)
+
+    def check_redcap_ue(self, redcap, bwp_id, n_rb_dl=None):
+        # Check on the gNB that the connected UE has the expected (e)RedCap
+        # type and uses the expected DL / UL BWP
+        try:
+            self.setup_enb_websocket_connection()
+            if n_rb_dl is not None:
+                enb_cell = self.enb_config_get_cell()
+                self.assertEqual(enb_cell['n_rb_dl'], n_rb_dl, "Unexpected gNB cell bandwidth")
+            for i in range(10):
+                self.enb_send({"message": "ue_get", "stats": True})
+                ue_list = self.enb_recv().get("ue_list", [])
+                if ue_list and ue_list[0].get("cells"):
+                    break
+                time.sleep(1)
+            self.assertEqual(len(ue_list), 1, f"{len(ue_list)} UE are connected to the gNB instead of 1")
+            ue = ue_list[0]
+            self.logger.info(f"gNB UE: redcap={ue.get('redcap')} eredcap={ue.get('eredcap')} cells={ue.get('cells')}")
+            self.assertEqual(ue.get("redcap", False),  redcap == "redcap",  "Unexpected gNB redcap UE flag")
+            self.assertEqual(ue.get("eredcap", False), redcap == "eredcap", "Unexpected gNB eredcap UE flag")
+            cell = ue["cells"][0]
+            self.assertEqual(cell.get("dl_bwp_id", 0), bwp_id, "Unexpected UE DL BWP")
+            self.assertEqual(cell.get("ul_bwp_id", 0), bwp_id, "Unexpected UE UL BWP")
+        finally:
+            self.close_enb_websocket_connection()
+
+    def check_redcap_connect(self, band, rf_mode, bandwidth, freq, redcap, bwp_id, n_rb_dl=None):
+        # The default 10 s inactivity timer can release the UE RRC connection
+        # before the gNB check runs, so keep the UE connected longer
+        self.parameters["enb-gnb"]["inactivity_timer"] = 60000
+        try:
+            self.check_ue_connect(True, band, rf_mode, bandwidth, freq=freq,
+                enb_params={"cell1": {"enable_redcap": True}},
+                ue_sim_params={"redcap": redcap},
+                connected_check=lambda: self.check_redcap_ue(redcap, bwp_id, n_rb_dl))
+        finally:
+            # Parameters are shared by all tests: restore the defaults
+            self.parameters["enb-gnb"].pop("inactivity_timer", None)
+            self.parameters["enb-gnb"]["cell1"].pop("enable_redcap", None)
+            self.parameters["ue#ue"].pop("redcap", None)
 
     def check_vonr_established(self, core_network_ue_list, ims_user_list, gnb_ue_list):
         if len(gnb_ue_list) != 1:
@@ -890,6 +934,17 @@ class ORSTest(WebsocketTestClass):
         self.check_ue_connect(True, 'B38', 'TDD', 45, freq=2593)
     def test_nr_B38_50(self):
         self.check_ue_connect(True, 'B38', 'TDD', 50, freq=2595)
+
+    def test_nr_redcap_B38_20(self):
+        self.check_redcap_connect('B38', 'TDD', 20, 2581, 'redcap', bwp_id=0)
+    def test_nr_eredcap_B38_50(self):
+        # (e)RedCap UE uses the 20 MHz RedCap BWP #1 of the 50 MHz cell
+        self.check_redcap_connect('B38', 'TDD', 50, 2595, 'eredcap', bwp_id=1, n_rb_dl=133)
+    def test_nr_redcap_on_normal_ue_B38_50(self):
+        # Normal NR UE keeps the full 50 MHz BWP #0 when RedCap is enabled
+        self.check_redcap_connect('B38', 'TDD', 50, 2595, 'none', bwp_id=0, n_rb_dl=133)
+    def test_nr_redcap_B28_5(self):
+        self.check_redcap_connect('B28', 'FDD', 5, 781, 'redcap', bwp_id=0)
 
     def test_lte_B28(self):
         self.check_ue_connect(False, 'B28', 'FDD')
