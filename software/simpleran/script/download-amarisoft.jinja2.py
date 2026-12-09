@@ -18,7 +18,10 @@ def check_cap(binary, cap_list):
     current_cap = run(f'getcap {binary}').stdout
     if not current_cap:
         return False
-    current_cap = current_cap.split(' ')[1].split('=')
+    if '+' in current_cap:
+        current_cap = current_cap.split('=')[1].strip().split('+')
+    else:
+        current_cap = current_cap.split(' ')[1].strip().split('=')
     current_cap_list = current_cap[0].split(',')
     if ''.join(sorted(current_cap[1].strip())) != 'ep':
         return False
@@ -191,6 +194,8 @@ for name in os.listdir(install_dir):
 for name in os.listdir(amarisoft_license_dir):
     if name.startswith('.') and name.endswith('.tmp'):
         os.remove(amarisoft_license_dir / name)
+
+os.environ['AMARISOFT_PATH'] = str(amarisoft_license_dir)
 
 # Dry run amarisoft to check if there is a valid license
 amarisoft_binary = str(amarisoft_path / product[3:] / product)
@@ -373,7 +378,7 @@ if check_amarisoft or check_fpga or (not has_license):
                     swap_dir(tmpdir, amarisoft_path)
 
 
-            if check_fpga and fpga_data_list:
+            if check_fpga:
 
                 log(f'Downloading FPGA encrypted bin')
                 meta = [
