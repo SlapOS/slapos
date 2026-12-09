@@ -56,6 +56,12 @@ smtp_tls_security_level = may
 smtp_tls_chain_files = {{ postfix_certificate['bundle'] }}
 
 smtpd_tls_chain_files = {{ postfix_certificate['bundle'] }}
+{%- if instance['mua-access'] %}
+# Serve the certificate for mail clients when the client sends one of the
+# names of this table in the TLS SNI extension. The relays send no SNI and
+# get the self-signed certificate, which they check by fingerprint.
+tls_server_sni_maps = texthash:{{ mua_sni_map }}
+{%- endif %}
 smtpd_tls_security_level = encrypt
 {%- if instance['inbound-relay']['enable'] %}
 smtpd_tls_ask_ccert = yes
@@ -106,7 +112,10 @@ maillog_file_prefixes = {{ log_directory }}
 
 sender_dependent_default_transport_maps = texthash:{{ relay_map }}
 
-myhostname = {{ server_fqdn }}
+myhostname = {{ myhostname }}
+# Addresses without a domain, such as postmaster for notices, get the instance
+# name, which is a mailbox domain of this server.
+myorigin = {{ server_fqdn }}
 mydestination = localhost.$mydomain, localhost, localhost.localdomain
 
 {% if bogofilter_enable -%}

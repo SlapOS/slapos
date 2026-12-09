@@ -37,6 +37,14 @@
     "webmail-admin-url": {
       "description": "URL for the webmail admin interface",
       "type": "string"
+    },
+    "keystore-url": {
+      "description": "URL that receives the certificate for the host names of the mua-access parameter, with an HTTP PUT request. Only published if mua-access is set.",
+      "type": "string"
+    },
+    "pinnedpubkey": {
+      "description": "Public key of the keystore-url server, in the curl --pinnedpubkey format. Only published if mua-access is set.",
+      "type": "string"
     }
   },
   "type": "object"

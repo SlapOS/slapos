@@ -1,4 +1,13 @@
 {% set request_dns = slapparameter_dict.get('request-dns', {'enable': False}) %}
+{% set mua_access = slapparameter_dict.get('mua-access') -%}
+{% set mua_names = [mua_access['imap-domain'], mua_access['smtp-domain']] | map('lower') | unique | list if mua_access else [] %}
+{#- we accept either the host name (IMAP or SMTP) or a wildcard of the parent
+    domain -#}
+{% set mua_client_names = namespace(list=mua_names) -%}
+{% for name in mua_names if '.' in name -%}
+{%   set mua_client_names.list = mua_client_names.list + ['*.' ~ name.split('.', 1)[1]] -%}
+{% endfor -%}
+{% set mua_client_names = mua_client_names.list | unique | list %}
 
 [buildout]
 extends =
@@ -36,6 +45,9 @@ parts =
 {% endif %}
   request-relays
   postfix-certificate-rotation
+{% if mua_access %}
+  mua-access
+{% endif %}
 
 
 # Directories and information
@@ -100,6 +112,7 @@ outbound-relay = {{ dumps(outbound_relay) }}
 custom-outbound-relay = {{ dumps(custom_outbound) }}
 custom-outbound-relay-sasl = {{ dumps(custom_outbound_sasl) }}
 automatic-outbound-relay = {{ dumps(auto_outbound) }}
+mua-access = {{ dumps(mua_access) }}
 
 
 # Mail Certificate
@@ -110,6 +123,7 @@ recipe = slapos.recipe.build
 ssl = $${postfix-directory:ssl}
 make-cert = ${certificate-make-new:output}
 to-der = ${certificate-to-der:output}
+to-pinnedpubkey = ${certificate-to-pinnedpubkey:output}
 name = postfix-backend
 init =
   import os, subprocess
@@ -117,11 +131,13 @@ init =
   ssl = options['ssl']
   make_cert = options['make-cert']
   to_der = options['to-der']
+  to_pinnedpubkey = options['to-pinnedpubkey']
   prefix = os.path.join(ssl, options['name'])
   prefixes = prefix, prefix + '.next'
   bundle, next_bundle = (p + '.bundle.pem' for p in prefixes)
   fingerprint, next_fingerprint = (p + '.fingerprint' for p in prefixes)
   der = prefix + '.der'
+  pinnedpubkey = prefix + '.pinnedpubkey'
   # Certificate initialization or rotation
   # Rotation is requested periodically by deleting the current fingerprint
   if not os.path.exists(fingerprint):
@@ -138,8 +154,13 @@ init =
       os.replace(prefix + '.digest', fingerprint)
     # Convert current certificate to DER
     subprocess.check_call((to_der, bundle, der))
+    # Compute pinnedpubkey of current certificate
+    subprocess.check_call((to_pinnedpubkey, bundle, pinnedpubkey))
     # Create next certificate
     subprocess.check_call((make_cert, next_bundle, next_fingerprint))
+  elif not os.path.exists(pinnedpubkey):
+    # BBB: compute pinnedpubkey of a certificate created before upgrade
+    subprocess.check_call((to_pinnedpubkey, bundle, pinnedpubkey))
   # Outputs
   options['bundle'] = bundle
   options['fingerprint'] = fingerprint
@@ -149,6 +170,8 @@ init =
     with open(path) as f:
       tls_fingerprints.append(f.read().split('=', 1)[1].strip())
   options['tls-fingerprints'] = tls_fingerprints
+  with open(pinnedpubkey) as f:
+    options['pinnedpubkey'] = 'sha256//' + f.read().strip()
 
 [postfix-certificate-rotate]
 recipe = slapos.recipe.template:jinja2
@@ -176,6 +199,9 @@ depends =
   $${postfix-reload:recipe}
   $${dovecot-reload:recipe}
   $${postfix-certificate-served-promise:recipe}
+{%- if mua_access %}
+  $${mua-keystore-haproxy-reload:recipe}
+{%- endif %}
 
 
 # Web Certificate
@@ -241,8 +267,14 @@ context =
   raw postfix_dovecot_lmtp $${postfix-directory:spool-private}/dovecot-lmtp
   raw postfix_dovecot_quota $${postfix-directory:spool-private}/dovecot-quota
   raw dovecot_log_path $${:log-file}
+{%- if mua_access %}
+{#- Only mail clients use TLS with Dovecot #}
+  key ssl_cert mua-certificate:imap-bundle
+  key ssl_key mua-certificate:imap-bundle
+{%- else %}
   key ssl_cert postfix-certificate:bundle
   key ssl_key postfix-certificate:bundle
+{%- endif %}
   raw dovecot_plugin_dir ${dovecot-pigeonhole:location}/lib/dovecot
   key sendmail_path dovecot-sendmail:output
   key bogofilter_enable :bogofilter-enable
@@ -460,6 +492,7 @@ context =
   key mail_owner userinfo:pw-name
   key setgid_group userinfo:gr-name
   raw server_fqdn {{ instance_title.replace(' ', '_') }}
+  raw myhostname {{ mua_access['smtp-domain'].lower() if mua_access else instance_title.replace(' ', '_') }}
   raw postfix_dovecot_lmtp $${postfix-directory:spool-private}/dovecot-lmtp
   raw postfix_dovecot_quota $${postfix-directory:spool-private}/dovecot-quota
   key relay_map postfix-relays:output
@@ -473,6 +506,9 @@ context =
   section instance instance-parameters
 {%- if custom_outbound_sasl %}
   key outbound_sasl_passwd postfix-custom-outbound-sasl:output
+{%- endif %}
+{%- if mua_access %}
+  key mua_sni_map postfix-mua-sni:output
 {%- endif %}
   key relay_tls_fingerprints request-relays:tls-fingerprints
   key bogofilter_enable :bogofilter-enable
@@ -627,12 +663,322 @@ depends =
 [postfix-certificate-served-promise]
 recipe = slapos.cookbook:promise.plugin
 eggs = slapos.core
-file = ${check-smtpd-certificate:output}
+file = ${check-served-certificate:output}
 output = $${directory:plugins}/outbound_certificate_served.py
 config-service-name = Postfix
 config-host = {{ ipv6 }}
 config-port = {{ smtp_port }}
 config-certificate-der-path = $${postfix-certificate:der}
+
+{% if mua_access %}
+# Mail Client Certificate
+# -----------------------
+
+# Mail clients connect with the host names of the mua-access parameter.
+# Each host name has its certificate bundle: the IMAP bundle and the SMTP
+# bundle hold the same certificate when it is valid for both names.
+# Dovecot serves the IMAP bundle to all connections. Postfix serves the bundle
+# of a host name only when the client sends this name in the TLS SNI
+# extension. The bundles hold the self-signed certificate until certificates
+# are sent to the keystore.
+
+[mua-certificate]
+recipe = slapos.recipe.build
+imap-name = {{ mua_access['imap-domain'].lower() }}
+imap-bundle = $${postfix-directory:ssl}/mua-imap.bundle.pem
+imap-der = $${postfix-directory:ssl}/mua-imap.der
+smtp-name = {{ mua_access['smtp-domain'].lower() }}
+smtp-bundle = $${postfix-directory:ssl}/mua-smtp.bundle.pem
+smtp-der = $${postfix-directory:ssl}/mua-smtp.der
+self-signed-bundle = $${postfix-certificate:bundle}
+to-der = ${certificate-to-der:output}
+init = options['location'] = ''
+install =
+  import os, subprocess
+  for role in 'imap', 'smtp':
+    bundle = options[role + '-bundle']
+    if not os.path.exists(bundle):
+      # Only initialize before the first certificate is sent to the keystore
+      with open(options['self-signed-bundle'], 'rb') as f:
+        content = f.read()
+      fd = os.open(
+        bundle + '.tmp', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+      with os.fdopen(fd, 'wb') as f:
+        f.write(content)
+      os.replace(bundle + '.tmp', bundle)
+    der = options[role + '-der']
+    if not os.path.exists(der):
+      # Convert to DER form
+      subprocess.check_call((options['to-der'], bundle, der))
+
+[postfix-mua-sni]
+recipe = slapos.recipe.template
+output = $${postfix-directory:etc}/mua_sni
+inline =
+  $${mua-certificate:smtp-name} $${mua-certificate:smtp-bundle}
+{%- if mua_names | length > 1 %}
+  $${mua-certificate:imap-name} $${mua-certificate:imap-bundle}
+{%- endif %}
+
+[mua-keystore-ca-certificates]
+recipe = slapos.recipe.build
+ca = {{ dumps(mua_access.get('ca-certificate')) }}
+location = $${postfix-directory:ssl}/mua-ca.pem
+setup-eggs =
+  certifi
+init =
+  import certifi
+  if options['ca']:
+    options['ca-file'] = location
+  else:
+    options['ca-file'] = certifi.where()
+    options['location'] = ''
+install =
+  if options['ca']:
+    with open(location, 'w') as f:
+      f.write(options['ca'])
+
+[mua-keystore-haproxy.cfg]
+recipe = slapos.recipe.template:jinja2
+url = ${stack-haproxy-default-backend-config:target}
+output = $${directory:etc}/mua-keystore-haproxy.cfg
+context =
+  key content :content
+  key pidfile :pidfile
+pidfile = $${directory:run}/mua-keystore-haproxy.pid
+port = 4000
+bind = {{ ipv6 }}:$${:port}
+keystore-url = https://[{{ ipv6 }}]:$${:port}
+crt = $${postfix-certificate:bundle}
+ca = $${mua-keystore-ca-certificates:ca-file}
+# public CAs like Let's Encrypt issue server-only certs so we ignore the
+# "invalid purpose" error to allow them to work as client certs
+content =
+  listen keystore
+    log global
+    bind $${:bind} ssl crt $${:crt} ca-file $${:ca} verify required crt-ignore-err X509_V_ERR_INVALID_PURPOSE
+    mode http
+    option httplog
+    server keystore unix@$${mua-keystore:socket-path}
+    tcp-request content reject if !{ ssl_c_s_dn(CN) -m str {{ mua_client_names | join(' ') }} }
+
+[mua-keystore-haproxy]
+recipe = slapos.cookbook:wrapper
+wrapper-path = $${directory:service}/$${:_buildout_section_name_}
+socket-path = $${directory:run}/mua-keystore-haproxy.sock
+command-line =
+  ${haproxy:location}/sbin/haproxy
+    -W
+    -S $${:socket-path},level,operator
+    -f $${mua-keystore-haproxy.cfg:output}
+hash-files = $${mua-keystore-haproxy.cfg:output}
+
+[mua-keystore-haproxy-reload]
+# Reload haproxy every time buildout is processed
+# in case of self-signed certificate rotation
+recipe = slapos.recipe.template:jinja2
+output = $${directory:scripts}/mua-keystore-haproxy-reload
+url = ${stack-haproxy-reload-script:target}
+context =
+  key python_executable buildout:executable
+  key admin_socket_path mua-keystore-haproxy:socket-path
+
+[mua-keystore-haproxy-promise]
+<= monitor-promise-base
+name = mua_keystore_haproxy_listening.py
+promise = check_socket_listening
+config-host = {{ ipv6 }}
+config-port = $${mua-keystore-haproxy.cfg:port}
+depends =
+  $${mua-keystore-haproxy:recipe}
+  $${mua-keystore-haproxy-reload:recipe}
+
+[mua-keystore]
+recipe = slapos.recipe.template:jinja2
+output = $${directory:bin}/$${:_buildout_section_name_}
+socket-path = $${directory:run}/$${:_buildout_section_name_}.sock
+context =
+  key socket_path :socket-path
+  section mua_certificate mua-certificate
+  key ca_path mua-keystore-ca-certificates:ca-file
+  key reload_postfix postfix-reload:wrapper-path
+  key reload_dovecot dovecot-reload:output
+  key update_qr_conf snappymail-deltachat-qr-conf:output
+  raw python ${eggs:py}
+{% raw -%}
+inline =
+  #!{{ python }}
+  import os, socket, socketserver, subprocess
+  from collections import defaultdict
+  from datetime import datetime, timezone
+  from http import server
+  from cryptography import x509
+  from cryptography.x509.verification import (
+    PolicyBuilder, Store, VerificationError
+  )
+  from cryptography.exceptions import UnsupportedAlgorithm
+  from cryptography.hazmat.primitives.serialization import (
+    Encoding, NoEncryption, PrivateFormat, load_pem_private_key
+  )
+  # Host name, bundle path and DER path of each certificate of mail clients
+  certificate_paths = [
+    ({{ repr(mua_certificate['imap-name']) }},
+     {{ repr(mua_certificate['imap-bundle']) }},
+     {{ repr(mua_certificate['imap-der']) }}),
+    ({{ repr(mua_certificate['smtp-name']) }},
+     {{ repr(mua_certificate['smtp-bundle']) }},
+     {{ repr(mua_certificate['smtp-der']) }}),
+  ]
+  certificate_path_map = defaultdict(list)
+  for name, bundle_path, der_path in certificate_paths:
+    certificate_path_map[name].append((bundle_path, der_path))
+  class Server(socketserver.TCPServer):
+    allow_reuse_address = 1 # for tests, HTTPServer in stdlib sets it too
+    address_family = socket.AF_UNIX
+  class KeyStoreHandler(server.BaseHTTPRequestHandler):
+    def address_string(self):
+      return str(self.client_address)
+    def bad(self, message):
+      self.send_response(400)
+      self.end_headers()
+      self.wfile.write(message.encode())
+    def do_PUT(self):
+      bundle = self.rfile.read(int(self.headers['Content-Length']))
+      # Verify bundle: the private key, its certificate and the intermediate
+      # certificates
+      try:
+        key = load_pem_private_key(bundle, None)
+        bundle_certificates = x509.load_pem_x509_certificates(bundle)
+        leaf, *intermediates = bundle_certificates
+      except (TypeError, ValueError):
+        return self.bad("Not a valid cert/key PEM bundle")
+      except UnsupportedAlgorithm:
+        return self.bad("Unsupported algorithm")
+      if leaf.public_key() != key.public_key():
+        return self.bad("Certificate and key do not match")
+      # Sanitize uploaded bundle by rewriting it
+      bundle = key.private_bytes(
+        Encoding.PEM, PrivateFormat.PKCS8, NoEncryption())
+      for certificate in bundle_certificates:
+        bundle += certificate.public_bytes(Encoding.PEM)
+      # Load trusted CA(s)
+      with open({{ repr(ca_path) }}, 'rb') as f:
+        ca_pems = f.read()
+      store = Store(x509.load_pem_x509_certificates(ca_pems))
+      # The certificate is used for each host name of mail clients it is
+      # valid for, the other host names keep their certificate
+      builder = PolicyBuilder().store(store).time(datetime.now(timezone.utc))
+      paths = []
+      names = []
+      errors = []
+      for name, path_list in certificate_path_map.items():
+        verifier = builder.build_server_verifier(x509.DNSName(name))
+        try:
+          verifier.verify(leaf, intermediates)
+        except VerificationError as e:
+          errors.append('%s: %s' % (name, e))
+          continue
+        names.append(name)
+        paths.extend(path_list)
+      if not names:
+        return self.bad("Invalid certificate (%s)" % '; '.join(errors))
+      # Store certificate bundles
+      for bundle_path, _ in paths:
+        tmp_bundle_path = bundle_path + '.tmp'
+        fd = os.open(
+          tmp_bundle_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'wb') as f:
+          f.write(bundle)
+        os.replace(tmp_bundle_path, bundle_path)
+      # Reload Postfix and Dovecot
+      for reload in ({{ repr(reload_postfix) }}, {{ repr(reload_dovecot) }}):
+        if subprocess.call((reload,)):
+          return self.bad("Failed to run %s" % reload)
+      # Convert to DER form - failure is less critical
+      to_der = {{ repr(mua_certificate['to-der']) }}
+      for bundle_path, der_path in paths:
+        if subprocess.call((to_der, bundle_path, der_path)):
+          return self.bad("Failed to convert to DER form used by promise")
+      # Enable the certificate checks in the QR code of the webmail
+      if subprocess.call(({{ repr(update_qr_conf) }},)):
+        return self.bad("Failed to update the configuration of the QR code")
+      # Report success
+      self.send_response(200)
+      self.end_headers()
+      self.wfile.write(
+        ('Certificate used for %s\n' % ', '.join(names)).encode())
+  socket_path = {{ repr(socket_path) }}
+  try:
+    os.unlink(socket_path)
+  except FileNotFoundError:
+    pass
+  Server(socket_path, KeyStoreHandler).serve_forever()
+{%- endraw %}
+
+[mua-keystore-service]
+recipe = slapos.cookbook:wrapper
+command-line = $${mua-keystore:output}
+wrapper-path = $${directory:service}/mua-keystore
+hash-files = $${mua-keystore:output}
+
+[mua-keystore-promise]
+<= monitor-promise-base
+name = mua_keystore_listening.py
+promise = check_socket_listening
+config-pathname = $${mua-keystore:socket-path}
+depends = $${mua-keystore-service:recipe}
+
+[mua-certificate-smtp-expiration-promise]
+<= monitor-promise-base
+name = mua_certificate_expiration_smtp.py
+promise = check_certificate
+config-certificate = $${mua-certificate:smtp-bundle}
+config-key = $${mua-certificate:smtp-bundle}
+config-certificate-expiration-days = 15
+
+[mua-certificate-imap-expiration-promise]
+<= monitor-promise-base
+name = mua_certificate_expiration_imap.py
+promise = check_certificate
+config-certificate = $${mua-certificate:imap-bundle}
+config-key = $${mua-certificate:imap-bundle}
+config-certificate-expiration-days = 15
+
+[mua-certificate-smtp-served-promise]
+recipe = slapos.cookbook:promise.plugin
+eggs = slapos.core
+file = ${check-served-certificate:output}
+output = $${directory:plugins}/mua_certificate_served_smtp.py
+config-service-name = Postfix for $${mua-certificate:smtp-name}
+config-host = {{ ipv6 }}
+config-port = {{ smtp_port }}
+config-server-name = $${mua-certificate:smtp-name}
+config-certificate-der-path = $${mua-certificate:smtp-der}
+
+[mua-certificate-imap-served-promise]
+recipe = slapos.cookbook:promise.plugin
+eggs = slapos.core
+file = ${check-served-certificate:output}
+output = $${directory:plugins}/mua_certificate_served_imaps.py
+config-service-name = Dovecot for $${mua-certificate:imap-name}
+config-host = {{ ipv6 }}
+config-port = $${dovecot-conf:imaps-port}
+config-protocol = tls
+config-server-name = $${mua-certificate:imap-name}
+config-certificate-der-path = $${mua-certificate:imap-der}
+
+[mua-access]
+recipe = slapos.recipe.build
+init =
+  ""
+depends =
+  $${mua-keystore-promise:recipe}
+  $${mua-keystore-haproxy-promise:recipe}
+  $${mua-certificate-smtp-expiration-promise:recipe}
+  $${mua-certificate-imap-expiration-promise:recipe}
+  $${mua-certificate-smtp-served-promise:recipe}
+  $${mua-certificate-imap-served-promise:recipe}
+{% endif %}
 
 [base-wrapper]
 recipe = slapos.cookbook:wrapper
@@ -967,17 +1313,84 @@ inline =
   }
 
 [snappymail-deltachat-qr-conf]
-recipe = slapos.recipe.template
-output = $${snappymail-files:target}/data/_data_/_default_/configs/plugin-deltachat-qr.json
-mode = 600
-once = $${:output}
+# The script writes the configuration of the QR code plugin. It runs every
+# time buildout is processed, and when the keystore receives a certificate.
+# SnappyMail itself connects to the IPv6 address without certificate checks.
+# The QR code gives the host names of the mua-access parameter, and enables
+# the certificate checks of a host name only if its certificate is valid.
+recipe = slapos.recipe.template:jinja2
+output = $${directory:scripts}/$${:_buildout_section_name_}
+conf = $${snappymail-files:target}/data/_data_/_default_/configs/plugin-deltachat-qr.json
+{%- if mua_access %}
+imap-host = $${mua-certificate:imap-name}
+smtp-host = $${mua-certificate:smtp-name}
+imap-bundle = $${mua-certificate:imap-bundle}
+smtp-bundle = $${mua-certificate:smtp-bundle}
+ca = $${mua-keystore-ca-certificates:ca-file}
+{%- else %}
+imap-host =
+smtp-host =
+imap-bundle =
+smtp-bundle =
+ca =
+{%- endif %}
+context =
+  key conf :conf
+  key imap_host :imap-host
+  key smtp_host :smtp-host
+  key imap_bundle_path :imap-bundle
+  key smtp_bundle_path :smtp-bundle
+  key ca_path :ca
+  raw python ${eggs:py}
+{% raw -%}
 inline =
-  {
-    "plugin": {
-      "imap_security": "starttls",
-      "smtp_security": "starttls"
-    }
+  #!{{ python }}
+  import json, os
+  from datetime import datetime, timezone
+  plugin = {
+    'imap_host': {{ repr(imap_host) }},
+    'imap_security': 'starttls',
+    'imap_certificate_checks': '',
+    'smtp_host': {{ repr(smtp_host) }},
+    'smtp_security': 'starttls',
+    'smtp_certificate_checks': '',
   }
+  {%- if ca_path %}
+  from cryptography import x509
+  from cryptography.x509.verification import (
+    PolicyBuilder, Store, VerificationError
+  )
+  def is_valid(bundle_path, name):
+    try:
+      with open(bundle_path, 'rb') as f:
+        leaf, *intermediates = x509.load_pem_x509_certificates(f.read())
+      with open({{ repr(ca_path) }}, 'rb') as f:
+        store = Store(x509.load_pem_x509_certificates(f.read()))
+      builder = PolicyBuilder().store(store).time(datetime.now(timezone.utc))
+      builder.build_server_verifier(x509.DNSName(name)).verify(
+        leaf, intermediates)
+    except (OSError, ValueError, VerificationError):
+      return False
+    return True
+  for protocol, bundle_path in (
+      ('imap', {{ repr(imap_bundle_path) }}),
+      ('smtp', {{ repr(smtp_bundle_path) }})):
+    if is_valid(bundle_path, plugin[protocol + '_host']):
+      plugin[protocol + '_certificate_checks'] = 'strict'
+  {%- endif %}
+  content = json.dumps({'plugin': plugin}, indent=2) + '\n'
+  path = {{ repr(conf) }}
+  try:
+    with open(path) as f:
+      unchanged = f.read() == content
+  except FileNotFoundError:
+    unchanged = False
+  if not unchanged:
+    fd = os.open(path + '.tmp', os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+      f.write(content)
+    os.replace(path + '.tmp', path)
+{%- endraw %}
 
 [snappymail-mailbox-conf]
 recipe = slapos.recipe.template
@@ -1351,4 +1764,8 @@ slaves = $${dovecot-passwords:new-account-dict}
 error-dict = $${dovecot-passwords:error-dict}
 {% if request_dns['enable'] %}
 domain = $${request-dns-entry:connection-domain}
+{% endif %}
+{% if mua_access %}
+keystore-url = $${mua-keystore-haproxy.cfg:keystore-url}
+pinnedpubkey = $${postfix-certificate:pinnedpubkey}
 {% endif %}
