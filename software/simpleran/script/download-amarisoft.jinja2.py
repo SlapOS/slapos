@@ -373,7 +373,7 @@ if check_amarisoft or check_fpga or (not has_license):
                     swap_dir(tmpdir, amarisoft_path)
 
 
-            if check_fpga and fpga_data_list:
+            if check_fpga:
 
                 log(f'Downloading FPGA encrypted bin')
                 meta = [
