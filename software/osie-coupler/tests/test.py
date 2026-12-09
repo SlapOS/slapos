@@ -25,7 +25,9 @@
 # Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #
 ##############################################################################
+import json
 import os
+import shlex
 
 from slapos.testing.testcase import makeModuleSetUpAndTestCaseClass
 
@@ -43,7 +45,11 @@ class OsieTestCase(SlapOSInstanceTestCase):
 
   @classmethod
   def getInstanceParameterDict(cls):
-    return {"mode": 1, "network_interface": "127.0.0.1", "heart_beat_id_list": "1"}
+    return {'_': json.dumps({
+      "mode": 1,
+      "network_interface": "127.0.0.1",
+      "heart_beat_id_list": "1",
+    })}
 
   def test(self):
     parameter_dict = self.computer_partition.getConnectionParameterDict()
@@ -69,3 +75,37 @@ class OsieTestCase(SlapOSInstanceTestCase):
         '\t\t\t\t%s     1 0:00000000\t\t0\n' % self.IPV4_to_little_endian_hex_str(self.MULTICAST_GROUP),
       ):
         self.assertIn(igmp_line, igmp_content)
+
+
+class TestRevPiBoard(SlapOSInstanceTestCase):
+
+  @classmethod
+  def getInstanceParameterDict(cls):
+    return {'_': json.dumps({
+      "board": "revpi",
+      "mode": 1,
+      "revpi_relay_list": "RelayOutput_1,RelayOutput_2,RelayOutput_3,RelayOutput_4",
+      "revpi_input_list": "I_1,I_2",
+      "revpi_output_list": "O_1,O_2",
+    })}
+
+  def getCouplerArgumentList(self):
+    wrapper = self.computer_partition_root_path / 'etc' / 'service' / 'coupler-opc-ua'
+    content = wrapper.read_text()
+    command = content.split('\nexec ', 1)[1].replace(' \\\n', ' ')
+    return shlex.split(command)[1:-1]
+
+  def getCouplerOptionDict(self):
+    argument_list = self.getCouplerArgumentList()
+    return dict(zip(argument_list[::2], argument_list[1::2]))
+
+  def test_board(self):
+    self.assertEqual(self.getCouplerOptionDict()['-B'], 'revpi')
+
+  def test_revpi_parameter(self):
+    option_dict = self.getCouplerOptionDict()
+    self.assertEqual(
+      option_dict['-R'],
+      'RelayOutput_1,RelayOutput_2,RelayOutput_3,RelayOutput_4')
+    self.assertEqual(option_dict['-I'], 'I_1,I_2')
+    self.assertEqual(option_dict['-O'], 'O_1,O_2')
