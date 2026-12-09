@@ -1,14 +1,23 @@
 {
   "name": "mosquitto",
   "description": "Mosquitto is an open source (EPL/EDL licensed) message broker that implements the MQTT protocol.",
-  "serialisation": "xml",
+  "serialisation": "json-in-xml",
   "software-type": {
     "default": {
       "title": "Default",
       "software-type": "default",
       "description": "Default",
       "request": "instance-input-schema.json",
-      "response": "instance-output-schema.json"
+      "response": "instance-output-schema.json",
+      "index": 0
+    },
+    "expert": {
+      "title": "Expert",
+      "software-type": "expert",
+      "description": "Advanced mode: the developer gives the full Mosquitto configuration",
+      "request": "instance-expert-input-schema.json",
+      "response": "instance-expert-output-schema.json",
+      "index": 1
     }
   }
 }
