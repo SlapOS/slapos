@@ -28,6 +28,7 @@
 import json
 import os
 import pathlib
+import socket
 import ssl
 import subprocess
 import urllib.parse
@@ -153,6 +154,25 @@ class OMailGwPublishTestCase(SlapOSInstanceTestCase):
       server['hostname']
       for server in self.apiRequest('/server/list', token=self.loginRoot())]
     self.assertEqual(hostname_list.count(tag), 1)
+
+  def test_omailgw_mariadb_starts_after_crash(self):
+    partition_path = pathlib.Path(self.computer_partition_root_path)
+    with self.slap.instance_supervisor_rpc as supervisor:
+      supervisor.stopProcess(next(
+        '%(group)s:%(name)s' % process
+        for process in supervisor.getAllProcessInfo()
+        if process['name'].startswith('mariadb')))
+    for name in 'mariadb.sock', 'mariadb-bootstrap.sock':
+      stale_socket = socket.socket(socket.AF_UNIX)
+      stale_socket.bind(str(partition_path / 'var' / 'run' / name))
+      stale_socket.close()
+
+    (partition_path / '.timestamp').unlink()
+    self.waitForInstance()
+
+    parameter_dict = self.getConnectionParameterDict()
+    user_me_payload = self.apiRequest('/user/me', token=self.loginRoot())
+    self.assertEqual(user_me_payload['email'], parameter_dict['root-user'])
 
   def test_omailgw_upgrade_replaces_code_and_preserves_state(self):
     partition_path = pathlib.Path(self.computer_partition_root_path)

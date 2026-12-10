@@ -21,10 +21,10 @@ parts =
   omailgw-env
   omailgw-bootstrap-php
   omailgw-bootstrap-script
-  omailgw-bootstrap-app
   omailgw-apache-extra
   lamp-apache-httpd
   omailgw-mariadb-service
+  omailgw-mariadb-promise
   apache-php-service
   php-fpm-service
   php-fpm-promise
@@ -210,12 +210,26 @@ context =
   key defaults_file omailgw-mariadb-conf:output
   key datadir omailgw-mariadb-conf:data-directory
   key mariadb_socket omailgw-mariadb-conf:socket
+  key on_startup omailgw-bootstrap-script:output
 
 [omailgw-mariadb-service]
 recipe = slapos.cookbook:wrapper
 command-line = $${omailgw-mariadb-wrapper:output}
 wrapper-path = $${directory:service}/mariadb
 pidfile = $${omailgw-mariadb-conf:pid-file}
+hash-files =
+  $${omailgw-bootstrap-script:output}
+  $${omailgw-copy-api:marker}
+hash-existing-files =
+  ${omailgw-bootstrap.php.in:target}
+  ${mariadb-background-template:output}
+
+[omailgw-mariadb-promise]
+<= monitor-promise-base
+promise = check_socket_listening
+name = mariadb-socket-listening.py
+config-pathname = $${omailgw-mariadb-conf:socket}
+depends = $${omailgw-mariadb-service:recipe}
 
 [omailgw-bootstrap-script]
 recipe = slapos.recipe.template:jinja2
@@ -224,31 +238,19 @@ output = $${directory:bin}/omailgw-bootstrap
 mode = 700
 context =
   key defaults_file omailgw-mariadb-conf:output
+  key mariadb_socket :socket
   key install_script :install-script
-  key mariadb_socket omailgw-mariadb-conf:socket
+  key extra_options :extra-options
   key foreground_script :foreground-script
-install-script =
-  basedir='${mariadb:location}'
-  datadir='$${omailgw-mariadb-conf:data-directory}'
-  marker=$datadir/.slapos_initializing
-  [ -d "$datadir/mysql" ] && [ ! -f "$marker" ] || {
-    find "$datadir/" -mindepth 1 ! -path "$marker" -delete || mkdir -p "$datadir"
-    touch "$marker"
-    "$basedir/scripts/mysql_install_db" \
-      --defaults-file='$${omailgw-mariadb-conf:output}' \
-      --skip-name-resolve \
-      --auth-root-authentication-method=normal \
-      --basedir="$basedir" --plugin_dir="$basedir/lib/plugin" \
-      --datadir="$datadir" \
-      --skip-networking \
-      --skip-log-bin
-    rm "$marker"
-  }
+socket = $${directory:run}/mariadb-bootstrap.sock
+install-script = rm -f '$${:socket}'
+extra-options = --socket='$${:socket}'
 foreground-script =
   mysql_bin="${mariadb:location}/bin/mysql"
   php_bin="${apache-php:location}/bin/php"
+  export DB_SOCKET='$${:socket}'
   cd "$${directory:omailgw-api}"
-  "$mysql_bin" --socket="$${omailgw-mariadb-conf:socket}" -uroot <<'EOF'
+  "$mysql_bin" --socket="$${:socket}" -uroot <<'EOF'
   CREATE DATABASE IF NOT EXISTS omailgw CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
   CREATE USER IF NOT EXISTS 'omailgw'@'localhost' IDENTIFIED BY '$${omailgw-mailgw-password:passwd}';
   ALTER USER 'omailgw'@'localhost' IDENTIFIED BY '$${omailgw-mailgw-password:passwd}';
@@ -263,12 +265,6 @@ foreground-script =
   OMAILGW_MAILGW_EMAIL="$${omailgw-users:mailgw-user}" \
   OMAILGW_MAILGW_PASSWORD="$${omailgw-mailgw-password:passwd}" \
   "$php_bin" -c "$${php.ini-conf:output}" bootstrap-omailgw.php
-
-[omailgw-bootstrap-app]
-recipe = plone.recipe.command
-command = $${omailgw-bootstrap-script:output}
-update-command = $${:command}
-stop-on-error = true
 
 [ca-directory]
 recipe = slapos.cookbook:mkdirectory
@@ -391,7 +387,6 @@ depends =
   $${omailgw-copy-ui:recipe}
   $${omailgw-ui-settings:recipe}
   $${omailgw-env:recipe}
-  $${omailgw-bootstrap-app:recipe}
   $${apache-graceful:recipe}
 
 [php-fpm-service]
@@ -521,7 +516,6 @@ recipe = slapos.cookbook:wrapper
 command-line = $${ca-fluentd:wrapper}
 wrapper-path = $${directory:service}/fluentd
 depends =
-  $${omailgw-bootstrap-app:recipe}
   $${omailgw-cli-config:recipe}
   $${omailgw-fluentd-bridge:recipe}
 
@@ -548,8 +542,6 @@ inline =
 recipe = slapos.cookbook:wrapper
 command-line = $${omailgw-schedule-loop:output}
 wrapper-path = $${directory:service}/omailgw-schedule
-depends =
-  $${omailgw-bootstrap-app:recipe}
 
 [publish-connection-information]
 recipe = slapos.cookbook:publish.serialised
