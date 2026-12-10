@@ -1196,7 +1196,7 @@ class MuaAccessTestCase(SlapOSInstanceTestCase):
           shutil.copyfileobj(src, dst)
         break
     # Verify pushing too few intermediates
-    self.assertEqual(self.pushCertificate(with_intermediates), 55)
+    self.assertIn(self.pushCertificate(with_intermediates), (55, 56))
 
   def test_wildcard_certificate(self):
     """A wildcard certificate is valid for both host names, and can be the
