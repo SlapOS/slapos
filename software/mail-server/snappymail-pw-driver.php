@@ -11,7 +11,7 @@ class ChangePasswordDriverDovecot
 	 */
 	private $oLogger = null;
 
-	private $oPasswdFile = null;
+	private $passwdFile = '';
 
 	function __construct(\RainLoop\Config\Plugin $oConfig, \MailSo\Log\Logger $oLogger)
 	{
@@ -33,10 +33,12 @@ class ChangePasswordDriverDovecot
 		);
 	}
 
-	public function ChangePassword(\RainLoop\Model\Account $oAccount, string $sPrevPassword, string $sNewPassword) : bool
+	public function ChangePassword(\RainLoop\Model\Account $oAccount, \SnappyMail\SensitiveString $oPrevPassword, \SnappyMail\SensitiveString $oNewPassword) : bool
 	{
 		$filePath = $this->passwdFile;
 		$email = $oAccount->Email();
+		$sPrevPassword = $oPrevPassword->getValue();
+		$sNewPassword = $oNewPassword->getValue();
 		
 		try {
 			// Read current users
@@ -55,7 +57,7 @@ class ChangePasswordDriverDovecot
                             password_verify($sPrevPassword, str_replace('{BLF-CRYPT}', '', $oldPw)) :
                             ($sPrevPassword === $oldPw);
                         if (!$oldMatches) {
-							$this->oLogger->Write('Current password verification failed for ' . $email, \MailSo\Log\Enumerations\Type::ERROR);
+							$this->oLogger->Write('Current password verification failed for ' . $email, \LOG_ERR);
 							return false;
 						}
 					}
@@ -68,17 +70,17 @@ class ChangePasswordDriverDovecot
 			}
 			
 			if (!$userFound) {
-				$this->oLogger->Write('User not found: ' . $email, \MailSo\Log\Enumerations\Type::ERROR);
+				$this->oLogger->Write('User not found: ' . $email, \LOG_ERR);
 				return false;
 			}
 			
 			// Write updated users back to file
 			$this->writeUsers($filePath, $users);
-			$this->oLogger->Write('Password changed successfully for ' . $email, \MailSo\Log\Enumerations\Type::INFO);
+			$this->oLogger->Write('Password changed successfully for ' . $email, \LOG_INFO);
 			return true;
 			
 		} catch (\Exception $e) {
-			$this->oLogger->Write('Error changing password: ' . $e->getMessage(), \MailSo\Log\Enumerations\Type::ERROR);
+			$this->oLogger->Write('Error changing password: ' . $e->getMessage(), \LOG_ERR);
 			return false;
 		}
 	}

@@ -36,6 +36,7 @@ import smtplib
 import ssl
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 
 from contextlib import contextmanager
@@ -263,6 +264,43 @@ class PostfixTestCase(SlapOSInstanceTestCase):
         self.assertIn("SnappyMail", response_text)
     except Exception as e:
       self.fail(f"Webmail access failed: {e}")
+
+  def test_webmail_change_password(self):
+    """The change-password plugin of SnappyMail changes the password in the
+    Dovecot passwd file."""
+    parameter_dict = json.loads(
+      self.computer_partition.getConnectionParameterDict()["_"])
+    address = "carol@example.com"
+    token = "carol-reset-token"
+    old_password = "carol-old-password"
+    new_password = "carol-new-password-2026"
+    self.requestSlaveInstanceForAccount(
+      address, additional={"reset-token": token})
+    self.waitForInstance()
+    request = urllib.request.Request(
+      parameter_dict["password-url"],
+      data=urllib.parse.urlencode({
+        'user': address,
+        'token': token,
+        'password': old_password,
+      }).encode(),
+      method='POST')
+    with urllib.request.urlopen(
+        request, timeout=10, context=self._get_ssl_context()) as response:
+      self.assertIn("Password updated successfully", response.read().decode())
+    time.sleep(2)
+
+    json_action = snappymail_login(
+      parameter_dict['webmail-url'], address, old_password)
+    json_action(
+      'PluginChangePassword',
+      PrevPassword=old_password, NewPassword=new_password)
+    time.sleep(2)
+
+    self.check_imap(address, new_password)
+    with self.assertRaises(imaplib.IMAP4.error):
+      with self._imap(address, old_password):
+        pass
 
   def test_deltachat_qr_without_mua_access(self):
     """Without mua-access, the QR code gives the IPv6 address of the server,
