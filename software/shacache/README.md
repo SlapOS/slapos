@@ -9,6 +9,10 @@ server. It is the `erp5` software release with these changes:
 * Zope accepts request bodies up to 5GB. The default of Zope is 1GB. Use the
   `form-disk-limit` key of the `dos-protection` parameter of
   `zope-partition-dict` to change it.
+* The software release does not include the `erp5-bin` repository. That
+  repository holds only `erp5_notebook`, and shacache does not use it. An
+  instance cannot install a business template that depends on
+  `erp5_notebook`.
 
 All the instance parameters of the `erp5` software release are available.
 
