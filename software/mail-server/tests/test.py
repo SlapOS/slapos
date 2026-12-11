@@ -332,11 +332,17 @@ class PostfixTestCase(SlapOSInstanceTestCase):
     with opener.open(webmail_url + '?/AppData/0/0/', timeout=10) as response:
       token = json.load(response)['System']['token']
 
-    def json_action(action, **params):
-      request = urllib.request.Request(
-        webmail_url + '?/Json/&q[]=/0/',
-        data=json.dumps(dict(params, Action=action)).encode(),
-        headers={'Content-Type': 'application/json', 'X-SM-Token': token})
+    def json_action(action, get=False, **params):
+      if get:
+        # Since SnappyMail 3.3, read-only actions only answer GET requests.
+        request = urllib.request.Request(
+          webmail_url + '?/Json/&q[]=/0/' + action,
+          headers={'X-SM-Token': token})
+      else:
+        request = urllib.request.Request(
+          webmail_url + '?/Json/&q[]=/0/',
+          data=json.dumps(dict(params, Action=action)).encode(),
+          headers={'Content-Type': 'application/json', 'X-SM-Token': token})
       with opener.open(request, timeout=30) as response:
         result = json.load(response)
       self.assertTrue(result.get('Result'), result)
@@ -348,7 +354,7 @@ class PostfixTestCase(SlapOSInstanceTestCase):
     token = app_data['System']['token']
     self.assertIs(app_data['useThreads'], True)
     self.assertIs(app_data['ReplySameFolder'], True)
-    identity_list = json_action('AccountsAndIdentities')['Identities']
+    identity_list = json_action('AccountsAndIdentities', get=True)['Identities']
     self.assertEqual(
       [identity['sentFolder'] for identity in identity_list], ['INBOX'])
 
