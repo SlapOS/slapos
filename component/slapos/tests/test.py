@@ -25,6 +25,7 @@
 #
 ##############################################################################
 
+import configparser
 import os
 import shutil
 import subprocess
@@ -100,3 +101,43 @@ class TestSlapOSNodeBuild(SlapOSInstanceTestCase):
       'Failed to connect to socket /opt/slapos/parts/dbus/var/run/dbus/system_bus_socket',
       ctx.exception.stdout)
 
+  def test_run_test_suite(self):
+    py = os.path.join(build_directory, 'bin', 'py')
+    tests_path = subprocess.check_output(
+      [
+        py, '-c',
+        "import slapos.tests;"
+        "test_path, = slapos.tests.__path__;"
+        "print(test_path)"
+      ],
+      text=True
+    ).strip()
+    cfg = configparser.ConfigParser()
+    cfg.read([os.path.join(build_directory, 'environment.cfg')])
+    path = cfg.get('environment', 'PATH')
+    path = path.replace('$PATH', os.environ['PATH'])
+
+    result = subprocess.run(
+      [
+        py, '-m', 'unittest',
+       'discover', '-v',
+       '--start', tests_path,
+       '--top-level-directory', os.path.join(tests_path, '..', '..'),
+      ],
+      env=dict(
+        os.environ,
+        PATH=path,
+        SLAPOS_TEST_EGGS_DIRECTORY=os.path.join(build_directory, 'eggs'),
+        SLAPOS_TEST_DEVELOP_EGGS_DIRECTORY=os.path.join(build_directory, 'develop-eggs'),
+        SLAPOS_TEST_IPV4=self._ipv4_address,
+        SLAPOS_TEST_IPV6=self.slap._getPartitionIpv6(0)[0],
+        # setting SLAPOS_CONFIGURATION is for when running tests in theia
+        SLAPOS_CONFIGURATION='/etc/opt/slapos/slapos.cfg',
+        SLAPOS_CLIENT_CONFIGURATION='/etc/opt/slapos/slapos.cfg',
+      ),
+      capture_output=True,
+      text=True,
+    )
+    self.logger.info("test output: %s", result.stdout)
+    self.logger.info("test error: %s", result.stderr)
+    self.assertEqual(result.returncode, 0)
