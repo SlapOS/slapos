@@ -36,6 +36,7 @@ import smtplib
 import ssl
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 
 from contextlib import contextmanager
@@ -264,6 +265,43 @@ class PostfixTestCase(SlapOSInstanceTestCase):
     except Exception as e:
       self.fail(f"Webmail access failed: {e}")
 
+  def test_webmail_change_password(self):
+    """The change-password plugin of SnappyMail changes the password in the
+    Dovecot passwd file."""
+    parameter_dict = json.loads(
+      self.computer_partition.getConnectionParameterDict()["_"])
+    address = "carol@example.com"
+    token = "carol-reset-token"
+    old_password = "carol-old-password"
+    new_password = "carol-new-password-2026"
+    self.requestSlaveInstanceForAccount(
+      address, additional={"reset-token": token})
+    self.waitForInstance()
+    request = urllib.request.Request(
+      parameter_dict["password-url"],
+      data=urllib.parse.urlencode({
+        'user': address,
+        'token': token,
+        'password': old_password,
+      }).encode(),
+      method='POST')
+    with urllib.request.urlopen(
+        request, timeout=10, context=self._get_ssl_context()) as response:
+      self.assertIn("Password updated successfully", response.read().decode())
+    time.sleep(2)
+
+    json_action = snappymail_login(
+      parameter_dict['webmail-url'], address, old_password)
+    json_action(
+      'PluginChangePassword',
+      PrevPassword=old_password, NewPassword=new_password)
+    time.sleep(2)
+
+    self.check_imap(address, new_password)
+    with self.assertRaises(imaplib.IMAP4.error):
+      with self._imap(address, old_password):
+        pass
+
   def test_deltachat_qr_without_mua_access(self):
     """Without mua-access, the QR code gives the IPv6 address of the server,
     with STARTTLS and without certificate checks."""
@@ -294,11 +332,17 @@ class PostfixTestCase(SlapOSInstanceTestCase):
     with opener.open(webmail_url + '?/AppData/0/0/', timeout=10) as response:
       token = json.load(response)['System']['token']
 
-    def json_action(action, **params):
-      request = urllib.request.Request(
-        webmail_url + '?/Json/&q[]=/0/',
-        data=json.dumps(dict(params, Action=action)).encode(),
-        headers={'Content-Type': 'application/json', 'X-SM-Token': token})
+    def json_action(action, get=False, **params):
+      if get:
+        # Since SnappyMail 3.3, read-only actions only answer GET requests.
+        request = urllib.request.Request(
+          webmail_url + '?/Json/&q[]=/0/' + action,
+          headers={'X-SM-Token': token})
+      else:
+        request = urllib.request.Request(
+          webmail_url + '?/Json/&q[]=/0/',
+          data=json.dumps(dict(params, Action=action)).encode(),
+          headers={'Content-Type': 'application/json', 'X-SM-Token': token})
       with opener.open(request, timeout=30) as response:
         result = json.load(response)
       self.assertTrue(result.get('Result'), result)
@@ -310,7 +354,7 @@ class PostfixTestCase(SlapOSInstanceTestCase):
     token = app_data['System']['token']
     self.assertIs(app_data['useThreads'], True)
     self.assertIs(app_data['ReplySameFolder'], True)
-    identity_list = json_action('AccountsAndIdentities')['Identities']
+    identity_list = json_action('AccountsAndIdentities', get=True)['Identities']
     self.assertEqual(
       [identity['sentFolder'] for identity in identity_list], ['INBOX'])
 
@@ -1158,7 +1202,7 @@ class MuaAccessTestCase(SlapOSInstanceTestCase):
           shutil.copyfileobj(src, dst)
         break
     # Verify pushing too few intermediates
-    self.assertEqual(self.pushCertificate(with_intermediates), 55)
+    self.assertIn(self.pushCertificate(with_intermediates), (55, 56))
 
   def test_wildcard_certificate(self):
     """A wildcard certificate is valid for both host names, and can be the

@@ -480,8 +480,8 @@
             },
             "type": "object"
           },
-          "type": true,
-          "server": true
+          "type": {},
+          "server": {}
         },
         "oneOf": [
           {
