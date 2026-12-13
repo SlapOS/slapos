@@ -1,0 +1,38 @@
+Drop pkg_resources usage
+
+---
+ src/Products/CMFCore/utils.py | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/src/Products/CMFCore/utils.py b/src/Products/CMFCore/utils.py
+index 0702471..b9c4b01 100644
+--- a/src/Products/CMFCore/utils.py
++++ b/src/Products/CMFCore/utils.py
+@@ -21,7 +21,6 @@ from os import path as os_path
+ from os.path import abspath
+ from warnings import warn
+ 
+-import pkg_resources
+ import six
+ from six.moves._thread import allocate_lock
+ 
+@@ -62,9 +61,13 @@ from .interfaces import ICachingPolicyManager
+ 
+ 
+ HAS_ZSERVER = True
+-try:
+-    dist = pkg_resources.get_distribution('ZServer')
+-except pkg_resources.DistributionNotFound:
++if six.PY2:
++    import pkg_resources
++    try:
++        dist = pkg_resources.get_distribution('ZServer')
++    except pkg_resources.DistributionNotFound:
++        HAS_ZSERVER = False
++else:
+     HAS_ZSERVER = False
+ 
+ SUBTEMPLATE = '__SUBTEMPLATE__'
+-- 
+2.52.0
+
