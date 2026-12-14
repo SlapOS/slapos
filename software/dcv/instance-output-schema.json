@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Values returned by Domain Control Validation instantiation",
+  "properties": {
+    "zone": {
+      "title": "Zone",
+      "description": "Zone served by the nameservers.",
+      "type": "string"
+    },
+    "parent-record": {
+      "title": "Parent Zone Records",
+      "description": "Records to add in the parent zone: the NS records delegating the zone, and the A and AAAA records of the nameservers with a public IPv4 or IPv6.",
+      "type": "string"
+    }
+  },
+  "patternProperties": {
+    "-ipv4$": {
+      "title": "Nameserver Partition IPv4",
+      "description": "Partition IPv4 of a nameserver, the destination of its IPv4 port 53 forwarding.",
+      "type": "string"
+    },
+    "-ipv6$": {
+      "title": "Nameserver Partition IPv6",
+      "description": "Partition IPv6 of a nameserver, the destination of its IPv6 port 53 forwarding.",
+      "type": "string"
+    },
+    "-port$": {
+      "title": "Nameserver Port",
+      "description": "Port of a nameserver.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

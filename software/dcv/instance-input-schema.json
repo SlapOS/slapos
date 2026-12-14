@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "zone",
+    "nameserver-dict"
+  ],
+  "properties": {
+    "zone": {
+      "title": "Zone",
+      "description": "Zone served by the nameservers, delegated to them by its parent zone, like dcv.example.net. Each validated name gets the CNAME target <name>.<zone>.",
+      "type": "string",
+      "pattern": "^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}\\.?$"
+    },
+    "nameserver-dict": {
+      "title": "Nameservers",
+      "description": "Nameservers of the zone, by their public host name, like ns1.example.net. Each one is an independent writable nameserver.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "pattern": "^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}$"
+      },
+      "patternProperties": {
+        ".*": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "computer-guid": {
+              "title": "Computer",
+              "description": "Computer (COMP-...) running this nameserver. Defaults to the computer of this instance.",
+              "type": "string"
+            },
+            "ipv4": {
+              "title": "Public IPv4",
+              "description": "Public IPv4 of this nameserver, published as its A record for the parent zone. Port 53 of this address is forwarded to the nameserver by the computer administrator, and a promise of the root partition checks it.",
+              "type": "string",
+              "format": "ipv4"
+            },
+            "ipv6": {
+              "title": "Public IPv6",
+              "description": "Public IPv6 of this nameserver, published as its AAAA record for the parent zone. Port 53 of this address is forwarded to the nameserver by the computer administrator, and a promise of the root partition checks it.",
+              "type": "string",
+              "format": "ipv6"
+            },
+            "port": {
+              "title": "Port",
+              "description": "Port the nameserver listens on, on its partition addresses.",
+              "type": "integer",
+              "default": 5353
+            },
+            "state": {
+              "title": "State",
+              "description": "Requested state of this nameserver.",
+              "type": "string",
+              "enum": [
+                "started",
+                "stopped"
+              ],
+              "default": "started"
+            }
+          }
+        }
+      }
+    },
+    "soa-email": {
+      "title": "SOA Contact",
+      "description": "Contact e-mail published in the SOA record. Defaults to hostmaster@<zone>.",
+      "type": "string"
+    },
+    "acme-directory-url": {
+      "title": "ACME Directory",
+      "description": "ACME server issuing the certificates. Defaults to Let's Encrypt staging; for production use https://acme-v02.api.letsencrypt.org/directory",
+      "type": "string",
+      "default": "https://acme-staging-v02.api.letsencrypt.org/directory"
+    },
+    "acme-email": {
+      "title": "ACME Account E-mail",
+      "description": "E-mail of the ACME account. Optional.",
+      "type": "string"
+    },
+    "acme-renew-days": {
+      "title": "Renewal Margin (days)",
+      "description": "A certificate is renewed when it expires in less than this amount of days.",
+      "type": "integer",
+      "default": 30,
+      "minimum": 1
+    },
+    "acme-propagation-wait": {
+      "title": "[EXPERT] Propagation Wait (seconds)",
+      "description": "Wait between writing a challenge value to every nameserver and asking the ACME server to validate it.",
+      "type": "integer",
+      "default": 10,
+      "minimum": 1
+    },
+    "acme-ca-certificate": {
+      "title": "[EXPERT] ACME Server CA Certificate",
+      "description": "PEM certificate to trust for the ACME server, for a test server. Empty trusts the system CAs.",
+      "type": "string",
+      "textarea": true
+    },
+    "cname-resolver": {
+      "title": "[EXPERT] CNAME Check Resolver",
+      "description": "Resolver to check the CNAME of the owner before an order, as IP, IPv4:port or [IPv6]:port. Empty uses the system resolver.",
+      "type": "string"
+    }
+  }
+}
