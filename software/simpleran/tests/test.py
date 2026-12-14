@@ -35,6 +35,7 @@
 
 import os
 import json
+import socket
 import io
 import yaml
 import pcpp
@@ -46,6 +47,23 @@ import xbuildout
 
 import unittest
 from slapos.testing.testcase import makeModuleSetUpAndTestCaseClass
+
+# free_port returns a TCP port that is free now on addr. The mocks of the
+# tests serve their remote API on such a port: a fixed port, as the default
+# 9001 of the enb, can be in use on the test node by a real lteenb, by a real
+# lteview or by the mock of another test run. The statistics then come from
+# the wrong service, and promises such as rx-saturated fail.
+def free_port(addr='127.0.1.2'):
+  s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+  try:
+    s.bind((addr, 0))
+    return s.getsockname()[1]
+  finally:
+    s.close()
+
+# remote API port of the enb tests
+ENB_COM_WS_PORT  = free_port()
+
 
 setUpModule, _AmariTestCase = makeModuleSetUpAndTestCaseClass(
     os.path.abspath(
@@ -314,8 +332,7 @@ class ENBTestCase4(RFTestCase4):
     return {'_': json.dumps({
         'testing':      True,
         'lte_mock':      True,
-        # a real lteenb on the test node can use the default com_ws_port 9001
-        'com_ws_port':  9101,
+        'com_ws_port':  ENB_COM_WS_PORT,
         'enb_id':       '0x17',
         'gnb_id':       '0x23',
         'gnb_id_bits':  30,
