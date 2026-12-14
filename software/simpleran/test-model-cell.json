@@ -4,10 +4,14 @@
   "type": "object",
   "properties": {
     "enable_cell": {
-      "$ref": "ors-cell.json#/properties/enable_cell"
+      "title": "Enable Cell",
+      "description": "Set to true to play the test model on this cell",
+      "type": "boolean",
+      "default": false
     },
     "tx_gain": {
-      "$ref": "ors-cell.json#/properties/tx_gain"
+      "$ref": "ru/common.json#/properties/tx_gain",
+      "description": "Tx gain (in dB), between 0 and 89. Please refer to the ORS Handbook to check the maximum values for your ORS"
     },
     "dl_frequency": {
       "$ref": "ors-enb-cell.json#/properties/dl_frequency"
