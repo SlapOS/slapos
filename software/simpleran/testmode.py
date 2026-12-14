@@ -1,8 +1,12 @@
 # testmode.py gives the values of the PDSCH test mode of LTE and NR cells
-# (enb software type, cell parameter test_mode).
+# (enb software type, cell parameter test_mode), and the parameters of the
+# view software type, which measures the test signal with Amarisoft lteview.
 #
 # instance.cfg loads this module as testmode into the context of the
 # instance templates. The templates use it only to fill values.
+
+# number of RBs of an LTE carrier, by bandwidth (MHz)
+LTE_N_RB_DL = {1.4: 6, 3: 15, 5: 25, 10: 50, 15: 75, 20: 100}
 
 # number of RBs of an NR carrier, by subcarrier spacing (kHz) and bandwidth
 # (MHz): 3GPP TS 38.101-1 Table 5.3.2-1, TS 38.101-2 Table 5.3.2-1
@@ -16,10 +20,29 @@ NR_N_RB = {
   120: {50: 32, 100: 66, 200: 132, 400: 264},
 }
 
+# defaults of the parameters of the view software type
+VIEW_DEFAULTS = {
+  'com_ws_port':        9008,
+  'com_addr':           '127.0.1.2',
+  'websocket_url_ipv6': False,
+  'sdr_dev':            0,
+  'rx_gain':            20,
+  'rx_antenna':         '',
+  'gps_sync':           False,
+  'sample_rate':        0,
+  'measure_period':     300,
+  'n_antenna_rx':       1,
+  'ssb_period':         20,
+}
+
 
 def enabled(cell):
   """enabled returns whether the test mode of the cell is enabled."""
   return bool(cell.get('test_mode', {}).get('enabled', False))
+
+
+def lte_n_rb_dl(bandwidth):
+  return LTE_N_RB_DL[bandwidth]
 
 
 def nr_n_rb(bandwidth, subcarrier_spacing):
@@ -30,3 +53,107 @@ def nr_dmrs_type_a_pos(bandwidth):
   """nr_dmrs_type_a_pos returns the PDSCH DMRS type A position of an NR
   cell. In test mode, the PDSCH starts at this symbol."""
   return 3 if bandwidth == 3 else 2
+
+
+def nr_prb_range(n_rb):
+  """nr_prb_range returns all the RBs of an NR carrier except the RBs with
+  the DC subcarrier, as pairs of first RB and number of RBs."""
+  dc = n_rb // 2
+  if n_rb % 2:
+    return [0, dc, dc + 1, n_rb - dc - 1]
+  return [0, dc - 1, dc + 1, n_rb - dc - 1]
+
+
+def lte_prb_range(n_rb, subframes='DDDDDDDDDD'):
+  """lte_prb_range returns one entry per subframe: the first half of the RBs
+  for a D subframe, and no RB for the other subframes and for subframe 5
+  (SIB1), as the lteview example configuration for E-TM3.1."""
+  r = [0, n_rb // 2]
+  return [r if t == 'D' and i != 5 else [] for i, t in enumerate(subframes)]
+
+
+def report_url(base_url, user, password):
+  """report_url returns the URL of the view report through the monitor, with
+  the monitor user and password in the URL, as monitor-setup-url."""
+  try:
+    from urllib.parse import quote, urlsplit, urlunsplit
+  except ImportError: # BBB Python 2
+    from urllib import quote
+    from urlparse import urlsplit, urlunsplit
+  u = urlsplit(base_url)
+  netloc = '%s:%s@%s' % (quote(user, safe=''), quote(password, safe=''),
+                         u.netloc)
+  return urlunsplit((u.scheme, netloc,
+                     u.path.rstrip('/') + '/private/log/view-report.html',
+                     '', ''))
+
+
+def view_config(parameter_dict, ipv6):
+  """view_config returns the parameters of the view software type with their
+  defaults, and the values that lteview and view-measure need.
+
+  The defaults of the cell parameters are the defaults of the cell of the enb
+  software type, so that the view finds the cell with the same band, ARFCN
+  and bandwidth. dl_earfcn selects an LTE cell, nr_band and dl_nr_arfcn
+  select an NR cell."""
+  p = dict(VIEW_DEFAULTS)
+  p.update(parameter_dict)
+  if p['websocket_url_ipv6']:
+    p['com_addr'] = ipv6
+    p['com_url'] = '[%s]:%s' % (ipv6, p['com_ws_port'])
+    p['com_unsecure'] = True
+  else:
+    p['com_url'] = '%s:%s' % (p['com_addr'], p['com_ws_port'])
+    p['com_unsecure'] = False
+
+  if 'dl_earfcn' in p:
+    from xlte import earfcn
+    band = earfcn.band(p['dl_earfcn'])[0]
+    tdd = band.rf_mode == 'TDD'
+    p['type'] = 'lte'
+    p['freq'] = earfcn.frequency(p['dl_earfcn'])
+    p['duplex_mode'] = band.rf_mode
+    if tdd:
+      p.setdefault('uldl_config', 2)
+      p.setdefault('sp_config', 7)
+    p.setdefault('p_a', 0)
+    p.setdefault('p_b', 0)
+    n_rb = lte_n_rb_dl(p['bandwidth'])
+    if 'prb_range' not in p:
+      if tdd:
+        raise ValueError('Instantiation Error: prb_range must be set for a '
+                         'TDD band (one entry per subframe)')
+      p['prb_range'] = lte_prb_range(n_rb)
+    # ACLR measurement bandwidth: the transmission bandwidth of the carrier
+    p['measurement_bw'] = round(n_rb * 0.18, 6)
+  elif 'nr_band' in p and 'dl_nr_arfcn' in p:
+    import nrarfcn
+    tdd = nrarfcn.get_duplex_mode(p['nr_band']).lower() == 'tdd'
+    p['type'] = 'nr'
+    p.setdefault('subcarrier_spacing', 30 if tdd else 15)
+    p.setdefault('ssb_subcarrier_spacing', p['subcarrier_spacing'])
+    p.setdefault('ssb_pos_bitmap', '10000000' if tdd else '1000')
+    # TS 38.101-1 table 5.4.3.3-1: the SSB of 30 kHz uses the case C pattern
+    # in the TDD bands. lteview uses the case B pattern if ssb_case_c is false.
+    p.setdefault('ssb_case_c', tdd and p['ssb_subcarrier_spacing'] == 30)
+    if 'ssb_nr_arfcn' not in p:
+      # the SSB that lteenb selects for the cell, as slaplte.jinja2
+      from xlte import nrarfcn as xnrarfcn
+      p['ssb_nr_arfcn'] = xnrarfcn.dl2ssb(p['dl_nr_arfcn'], p['nr_band'],
+                                          p['bandwidth'], p['subcarrier_spacing'])[0]
+    p.setdefault('dmrs_type_a_pos', nr_dmrs_type_a_pos(p['bandwidth']))
+    # in test mode, the enb software type starts the PDSCH at the DMRS type A
+    # position
+    p.setdefault('start_symb', p['dmrs_type_a_pos'])
+    p['freq'] = nrarfcn.get_frequency(p['dl_nr_arfcn'])
+    n_rb = nr_n_rb(p['bandwidth'], p['subcarrier_spacing'])
+    if 'prb_range' not in p:
+      if tdd:
+        raise ValueError('Instantiation Error: prb_range must be set for a '
+                         'TDD band (one entry per slot)')
+      p['prb_range'] = nr_prb_range(n_rb)
+    p['measurement_bw'] = round(n_rb * 12 * p['subcarrier_spacing'] / 1000., 6)
+  else:
+    raise ValueError('Instantiation Error: set dl_earfcn (LTE cell) or '
+                     'nr_band and dl_nr_arfcn (NR cell)')
+  return p

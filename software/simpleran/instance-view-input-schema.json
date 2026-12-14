@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "View Input Parameters",
+  "description": "Amarisoft lteview demodulates the PDSCH test signal of an LTE or NR cell in test mode (enb software type, cell parameter test_mode). For an LTE cell set dl_earfcn and bandwidth, for an NR cell set nr_band, dl_nr_arfcn and bandwidth, with the values of the cell.",
+  "type": "object",
+  "required": [
+    "bandwidth"
+  ],
+  "properties": {
+    "dl_earfcn": {
+      "title": "DL EARFCN",
+      "description": "LTE cell: downlink EARFCN of the cell.",
+      "type": "integer"
+    },
+    "nr_band": {
+      "title": "NR Band",
+      "description": "NR cell: NR band of the cell.",
+      "type": "integer"
+    },
+    "dl_nr_arfcn": {
+      "title": "DL NR ARFCN",
+      "description": "NR cell: downlink NR ARFCN of the cell.",
+      "type": "integer"
+    },
+    "bandwidth": {
+      "title": "Bandwidth",
+      "description": "Channel bandwidth of the cell in MHz.",
+      "type": "number",
+      "enum": [
+        1.4,
+        3,
+        5,
+        10,
+        15,
+        20,
+        25,
+        30,
+        35,
+        40,
+        45,
+        50,
+        60,
+        70,
+        80,
+        90,
+        100,
+        200,
+        400
+      ]
+    },
+    "subcarrier_spacing": {
+      "title": "Subcarrier Spacing",
+      "description": "NR cell: subcarrier spacing of the cell in kHz. The default is the default of the cell: 15 kHz for FDD, 30 kHz for TDD.",
+      "type": "number",
+      "enum": [
+        15,
+        30,
+        60,
+        120
+      ]
+    },
+    "ssb_nr_arfcn": {
+      "title": "SSB NR ARFCN",
+      "description": "NR cell: nR ARFCN of the SSB. The default is the default of the cell, computed from nr_band and dl_nr_arfcn.",
+      "type": "integer"
+    },
+    "ssb_subcarrier_spacing": {
+      "title": "SSB Subcarrier Spacing",
+      "description": "NR cell: sSB subcarrier spacing in kHz. The default is the subcarrier spacing.",
+      "type": "number",
+      "enum": [
+        15,
+        30,
+        120,
+        240
+      ]
+    },
+    "ssb_pos_bitmap": {
+      "title": "SSB Position Bitmap",
+      "description": "NR cell: sSB position bitmap. The default is the default of the cell: 1000 for FDD, 10000000 for TDD.",
+      "type": "string"
+    },
+    "ssb_case_c": {
+      "title": "SSB Case C",
+      "description": "NR cell: the SSB uses the case C pattern of TS 38.101-1. The default is true for a TDD band with an SSB subcarrier spacing of 30 kHz, else false.",
+      "type": "boolean"
+    },
+    "ssb_period": {
+      "title": "SSB Period",
+      "description": "NR cell: sSB period in ms.",
+      "type": "integer",
+      "enum": [
+        5,
+        10,
+        20,
+        40,
+        80,
+        160
+      ],
+      "default": 20
+    },
+    "prb_range": {
+      "title": "Expert only: PRB Range",
+      "description": "Expert only: PDSCH RBs to demodulate, as pairs of first RB and number of RBs. A list of lists sets one entry per slot (NR) or per subframe (LTE). The default for an NR FDD cell is all the RBs except the RBs with the DC subcarrier. The default for an LTE FDD cell is the first half of the RBs in each subframe and no RB in subframe 5, as in the lteview example configuration for E-TM3.1. Must be set for TDD.",
+      "type": "array"
+    },
+    "start_symb": {
+      "title": "Expert only: PDSCH Start Symbol",
+      "description": "Expert only: NR cell: first OFDM symbol of the PDSCH in the slot. In test mode, the enb software type starts the PDSCH at the DMRS type A position: 3 for a 3 MHz bandwidth, 2 for the other bandwidths. The default is dmrs_type_a_pos.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3,
+      "default": 2
+    },
+    "dmrs_type_a_pos": {
+      "title": "Expert only: DMRS Type A Position",
+      "description": "Expert only: NR cell: position of the first PDSCH DMRS symbol. The default is the value of the cell: 3 for a 3 MHz bandwidth, 2 for the other bandwidths.",
+      "type": "integer",
+      "enum": [
+        2,
+        3
+      ]
+    },
+    "uldl_config": {
+      "title": "LTE TDD UL/DL Configuration",
+      "description": "LTE TDD cell: UL/DL configuration of the cell.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 6,
+      "default": 2
+    },
+    "sp_config": {
+      "title": "LTE TDD Special Subframe Configuration",
+      "description": "LTE TDD cell: special subframe configuration of the cell.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9,
+      "default": 7
+    },
+    "p_a": {
+      "title": "Expert only: LTE PDSCH p_a",
+      "description": "Expert only: LTE cell: PDSCH power offset p_a in dB of the cell (0 for 1 antenna).",
+      "type": "number",
+      "default": 0
+    },
+    "p_b": {
+      "title": "Expert only: LTE PDSCH p_b",
+      "description": "Expert only: LTE cell: PDSCH power ratio index p_b of the cell.",
+      "type": "integer",
+      "default": 0
+    },
+    "sdr_dev": {
+      "title": "SDR Board",
+      "description": "Number N of the SDR board /dev/sdrN that receives the signal.",
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "sdr100": {
+      "title": "SDR100 Board",
+      "description": "The SDR board is an Amarisoft SDR100. The instance installs the Amarisoft build for SDR100 boards.",
+      "type": "boolean",
+      "default": false
+    },
+    "n_antenna_rx": {
+      "title": "Number of RX Antennas",
+      "description": "Number of RX channels of the SDR board to use.",
+      "type": "integer",
+      "enum": [
+        1,
+        2
+      ],
+      "default": 1
+    },
+    "rx_gain": {
+      "title": "RX Gain",
+      "description": "RX gain of the SDR board in dB.",
+      "type": "number",
+      "default": 20
+    },
+    "rx_antenna": {
+      "title": "Expert only: RX Antenna",
+      "description": "Expert only: RX connector of the SDR board. Empty uses the default of the TRX driver. tx_rx receives on the TX/RX connector.",
+      "type": "string",
+      "enum": [
+        "",
+        "rx",
+        "tx_rx"
+      ],
+      "default": ""
+    },
+    "sample_rate": {
+      "title": "Expert only: Sample Rate",
+      "description": "Expert only: sample rate in MHz. 0 uses the default of lteview. An SDR100 board needs 30.72 for bandwidths of 10 MHz or less.",
+      "type": "number",
+      "default": 0
+    },
+    "gps_sync": {
+      "title": "GPS Synchronization",
+      "description": "Synchronize the SDR board to GPS. The board must have a GPS antenna.",
+      "type": "boolean",
+      "default": false
+    },
+    "measure_period": {
+      "title": "Measurement Period",
+      "description": "Period in seconds of the measurement. 0 disables the periodic measurement. A measurement is done only if lteview is locked on the cell; otherwise it records \"locked\": false and the last report stays. With lock, the measurement records SNR, MER, EVM (computed from MER), PCI and an ACLR indication, adds one line to the log published as measure-log and writes the HTML report published as report-url. The ACLR is an indication only: the SDR receiver is not calibrated and adds its own impairments. For the ACLR, the captured span must contain the adjacent channels: set sample_rate (for example 30.72 for a 5 MHz carrier). An adjacent channel outside the span gives null.",
+      "type": "integer",
+      "minimum": 0,
+      "default": 300
+    },
+    "com_ws_port": {
+      "title": "Websocket Port",
+      "description": "Port of the lteview remote API.",
+      "type": "integer",
+      "default": 9008
+    },
+    "websocket_url_ipv6": {
+      "title": "Websocket URL IPv6",
+      "description": "Listen on the IPv6 address of the partition for the remote API, in addition to the access through the websocket frontend. If false, listen on com_addr.",
+      "type": "boolean",
+      "default": false
+    },
+    "com_addr": {
+      "title": "Websocket Address",
+      "description": "Address of the lteview remote API if websocket_url_ipv6 is false. nginx forwards the websocket frontend to this address.",
+      "type": "string",
+      "default": "127.0.1.2"
+    },
+    "amarisoft_version": {
+      "title": "Amarisoft Version",
+      "description": "Installed Amarisoft version to use, e.g. 2026-09-11.1790341605.",
+      "type": "string"
+    },
+    "name": {
+      "title": "Name",
+      "description": "Monitor title.",
+      "type": "string"
+    },
+    "monitor-password": {
+      "title": "Monitor Password",
+      "description": "Password of the monitor.",
+      "type": "string"
+    }
+  }
+}

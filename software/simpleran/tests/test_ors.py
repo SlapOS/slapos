@@ -31,8 +31,9 @@ import json
 import glob
 import requests
 import netaddr
+import subprocess
 
-from test import yamlpp_load, ENB_COM_WS_PORT
+from test import yamlpp_load, assertNoAmarisoftInit, ENB_COM_WS_PORT, VIEW_COM_WS_PORT
 
 from slapos.testing.testcase import makeModuleSetUpAndTestCaseClass
 
@@ -485,6 +486,73 @@ class TestGNBTestMode(ORSTestCase):
     self.assertEqual(cell['pdsch']['l_crb'], 106)
     self.assertEqual(cell['pdsch']['mcs'], 28)
     self.assertEqual(cell['pdsch']['start_symb'], 2)
+
+# TestORSView requests the view software type of the ORS software release with
+# the view parameters that TestGNBTestMode publishes for CELL0. The uplink of
+# an ORS is measured by the view of this ORS.
+class TestORSView(ORSTestCase):
+  @classmethod
+  def getInstanceParameterDict(cls):
+    d = [0, 52, 54, 52]
+    return {'_': json.dumps({
+      'testing':            True,
+      'lte_mock':           True,
+      'websocket_url_ipv6': False,
+      'com_ws_port':        VIEW_COM_WS_PORT,
+      'nr_band':            39,
+      'dl_nr_arfcn':        378000,
+      'bandwidth':          40,
+      'subcarrier_spacing': 30,
+      'ssb_nr_arfcn':       378030,
+      'ssb_pos_bitmap':     '10000000',
+      'ssb_period':         20,
+      'dmrs_type_a_pos':    2,
+      'start_symb':         2,
+      'prb_range':          [d, d, [], [], [], [], [], [], [], []] * 2,
+    })}
+  @classmethod
+  def getInstanceSoftwareType(cls):
+    return "view"
+
+  def ipath(self, path):
+    return os.path.join(self.computer_partition_root_path, path)
+
+  def test_view_cfg(self):
+    conf = yamlpp_load(self.ipath('var/view.cfg'))
+    d = [0, 52, 54, 52]
+    self.assertEqual(conf['com_addr'], '127.0.1.2:%d' % VIEW_COM_WS_PORT)
+    self.assertEqual(conf['rf_driver'], {'name': 'sdr', 'args': 'dev0=/dev/sdr0'})
+    self.assertEqual(conf['type'], 'nr')
+    self.assertEqual(conf['freq'], 1890.0)
+    self.assertEqual(conf['bandwidth'], 40)
+    self.assertEqual(conf['subcarrier_spacing'], 30)
+    self.assertEqual(conf['ssb_nr_arfcn'], 378030)
+    # n39 is a TDD band: the SSB of 30 kHz uses the case C pattern
+    self.assertEqual(conf['ssb_case_c'], True)
+    self.assertEqual(conf['start_symb'], 2)
+    self.assertEqual(conf['prb_range'], [d, d, [], [], [], [], [], [], [], []] * 2)
+
+  def test_view_published(self):
+    conn = json.loads(self.computer_partition.getConnectionParameterDict()['_'])
+    self.assertEqual(conn['websocket-url'], 'ws://127.0.1.2:%d' % VIEW_COM_WS_PORT)
+    self.assertEqual(conn['cell-type'], 'nr')
+    self.assertEqual(conn['ssb-nr-arfcn'], '378030')
+
+  # the ORS boards use the patched Amarisoft build: sdr100 is false
+  def test_view_download_amarisoft(self):
+    with open(self.ipath('etc/run/download-amarisoft')) as f:
+      args = f.read().split()
+    self.assertEqual(args[-3:], ['0', 'view', '"$@"'])
+
+  def test_view_sh_wrapper_mock(self):
+    assertNoAmarisoftInit(self, self.ipath('bin/lte-view-sh-wrapper'))
+
+  # view-measure measures the cell through the remote API of the lteview mock
+  def test_view_measure_mock(self):
+    conn = json.loads(self.computer_partition.getConnectionParameterDict()['_'])
+    record = json.loads(subprocess.check_output([conn['measure-command']]))
+    self.assertTrue(record['locked'], record)
+
 
 class TestCoreNetworkParameters(ORSTestCase):
   @classmethod
