@@ -736,9 +736,14 @@ class TestDataMixin(object):
         except psutil.NoSuchProcess:
           continue
         except psutil.AccessDenied as access_denied:
-          # an exiting process denies access to its file descriptors
+          # an exiting process denies access to its file descriptors, and so
+          # does an exited one until its parent reaps it, like a job of crond
+          # until crond wakes up
           try:
-            process.wait(timeout=10)
+            if process.status() != psutil.STATUS_ZOMBIE:
+              process.wait(timeout=10)
+          except psutil.NoSuchProcess:
+            pass
           except psutil.TimeoutExpired:
             raise access_denied
           continue
