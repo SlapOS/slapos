@@ -172,6 +172,28 @@
           ]
         }
       }
+    },
+    "test_mode": {
+      "title": "Expert only: Test Mode",
+      "description": "Expert only: the cell transmits a fixed PDSCH test signal and accepts no UE. The signal is the Amarisoft \"UE-SIM\" test model: SSB on, PDSCH on all RBs of every DL slot, MCS 28 of the 256QAM table, zero payload. Use the view software type to measure the signal.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "title": "Enable Test Mode",
+          "description": "Enable the PDSCH test mode.",
+          "type": "boolean",
+          "default": false
+        },
+        "rnti": {
+          "title": "PDSCH RNTI",
+          "description": "RNTI of the test PDSCH.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65519,
+          "default": 256
+        }
+      }
     }
   },
   "$defs": {

@@ -26,6 +26,7 @@
 ##############################################################################
 
 import os
+import copy
 import json
 import glob
 import requests
@@ -461,6 +462,29 @@ class TestGNBParametersCoreset0(ORSTestCase):
     connection_parameters = json.loads(connection_parameters['_'])
     self.assertEqual(connection_parameters['RADIO.ssb-nr-arfcn'], '379970')
 
+
+class TestGNBTestMode(ORSTestCase):
+  @classmethod
+  def getInstanceParameterDict(cls):
+    param_dict = copy.deepcopy(gnb_param_dict1)
+    param_dict['cell1']['test_mode'] = {'enabled': True}
+    return {'_': json.dumps(param_dict)}
+  @classmethod
+  def getInstanceSoftwareType(cls):
+    return "enb-gnb"
+  def test_gnb_conf(self):
+
+    conf = load_yaml_conf(self.slap, 'enb')
+
+    cell = conf['nr_cell_list'][0]
+    self.assertEqual(cell['test_mode'], {'type': 'pdsch', 'random_data': False, 'rnti': 256})
+    # 40 MHz with 30 kHz subcarrier spacing: 106 RBs
+    self.assertEqual(cell['pdsch']['fixed_rb_alloc'], True)
+    self.assertEqual(cell['pdsch']['rb_start'], 0)
+    self.assertEqual(cell['pdsch']['mcs_table'], 'qam256')
+    self.assertEqual(cell['pdsch']['l_crb'], 106)
+    self.assertEqual(cell['pdsch']['mcs'], 28)
+    self.assertEqual(cell['pdsch']['start_symb'], 2)
 
 class TestCoreNetworkParameters(ORSTestCase):
   @classmethod

@@ -716,6 +716,83 @@ class TestUEsim_Sunwave4    (UEsimTestCase4, Sunwave4):     pass
 # class TestUEsim_RUMultiType4(UEsimTestCase4, RUMultiType4): pass
 
 
+# ---- eNB test mode ----
+
+# TestENB_TestMode verifies that an NR cell with test_mode enabled sends the
+# PDSCH test signal on all RBs of the carrier.
+class TestENB_TestMode(AmariTestCase):
+  @classmethod
+  def getInstanceSoftwareType(cls):
+    return "enb"
+
+  @classmethod
+  def getInstanceParameterDict(cls):
+    # the enb parameters of ENBTestCase4: core network, PLMN and identities
+    return ENBTestCase4.getInstanceParameterDict()
+
+  @classmethod
+  def requestAllShared(cls, imain):
+    cls.requestShared(imain, 'RU1', {
+        'ru_type':      'sdr',
+        'ru_link_type': 'sdr',
+        'sdr_dev_list': [0],
+        'n_antenna_dl': 1,
+        'n_antenna_ul': 1,
+        'tx_gain':      50,
+        'rx_gain':      20,
+        'txrx_active':  'ACTIVE',
+    })
+    cls.requestShared(imain, 'RU1.CELL',
+        {'ru': {'ru_type': 'ru_ref', 'ru_ref': cls.ref('RU1')}} |
+        CENB(1, 0x11) | FDD | NR(300300,74) | BW(15) |
+        {'test_mode': {'enabled': True}})
+
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    cls.enb_cfg = yamlpp_load(cls.ipath('etc/enb.cfg'))
+
+  def test_enb_cfg_test_mode(t):
+    assertMatch(t, t.enb_cfg['nr_cell_list'], [
+      dict(
+        dl_nr_arfcn=300300,  band=74,  bandwidth=15,
+        test_mode=dict(type='pdsch', random_data=False, rnti=256),
+        pdsch=dict(fixed_rb_alloc=True, rb_start=0, l_crb=79, mcs=28,
+                   mcs_table='qam256',
+                   start_symb=2),
+      ),
+    ])
+
+
+# TestENB_TestModeLTE verifies that an LTE cell with test_mode enabled sends
+# the PDSCH test signal with the MCS of E-TM3.1.
+class TestENB_TestModeLTE(TestENB_TestMode):
+  @classmethod
+  def requestAllShared(cls, imain):
+    cls.requestShared(imain, 'RU1', {
+        'ru_type':      'sdr',
+        'ru_link_type': 'sdr',
+        'sdr_dev_list': [0],
+        'n_antenna_dl': 1,
+        'n_antenna_ul': 1,
+        'tx_gain':      50,
+        'rx_gain':      20,
+        'txrx_active':  'ACTIVE',
+    })
+    cls.requestShared(imain, 'RU1.CELL',
+        {'ru': {'ru_type': 'ru_ref', 'ru_ref': cls.ref('RU1')}} |
+        CENB(1, 0x11) | TAC(0x101) | FDD | LTE(100) | BW(5) |
+        {'test_mode': {'enabled': True}})
+
+  def test_enb_cfg_test_mode(t):
+    assertMatch(t, t.enb_cfg['cell_list'], [
+      dict(
+        dl_earfcn=100,  n_rb_dl=25,  pdsch_mcs=25,  dl_256qam=False,
+        test_mode=dict(type='pdsch', pdsch_retx=False, rnti=256),
+      ),
+    ])
+
+
 # ---- misc ----
 
 # assertNoAmarisoftInit verifies that the wrapper at path does not call the
