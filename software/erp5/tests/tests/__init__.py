@@ -33,12 +33,12 @@ import sys
 from slapos.testing.testcase import makeModuleSetUpAndTestCaseClass
 
 
-ERP5PY3 = os.environ['SLAPOS_SR_TEST_NAME'] == 'erp5-py3'
+ERP5PY3 = os.environ['SLAPOS_SR_TEST_NAME'] != 'erp5-py2'
 
 _setUpModule, SlapOSInstanceTestCase = makeModuleSetUpAndTestCaseClass(
     os.path.abspath(
         os.path.join(os.path.dirname(__file__), '..', '..', 'software%s.cfg' % (
-          '-py3' if ERP5PY3 else ''))),
+          '-py3' if ERP5PY3 else '-py2'))),
     software_id=os.environ['SLAPOS_SR_TEST_NAME'],
 )
 
