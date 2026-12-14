@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "View Input Parameters",
-  "description": "Amarisoft lteview demodulates the PDSCH test signal of an LTE or NR cell in test mode (enb software type, cell parameter test_mode). For an LTE cell set dl_earfcn and bandwidth, for an NR cell set nr_band, dl_nr_arfcn and bandwidth, with the values of the cell.",
+  "description": "Amarisoft lteview demodulates the PDSCH test signal of an LTE or NR cell in test mode (enb software type, cell parameter test_mode). For an LTE cell set dl_earfcn and bandwidth, for an NR cell set nr_band, dl_nr_arfcn and bandwidth, with the values of the cell. The enb software type publishes all the parameters of the cells in test mode in TEST-MODE.view-parameters, by cell reference.",
   "type": "object",
   "required": [
     "bandwidth"
@@ -101,7 +101,7 @@
     },
     "prb_range": {
       "title": "Expert only: PRB Range",
-      "description": "Expert only: PDSCH RBs to demodulate, as pairs of first RB and number of RBs. A list of lists sets one entry per slot (NR) or per subframe (LTE). The default for an NR FDD cell is all the RBs except the RBs with the DC subcarrier. The default for an LTE FDD cell is the first half of the RBs in each subframe and no RB in subframe 5, as in the lteview example configuration for E-TM3.1. Must be set for TDD.",
+      "description": "Expert only: PDSCH RBs to demodulate, as pairs of first RB and number of RBs. A list of lists sets one entry per slot (NR) or per subframe (LTE). The default for an NR FDD cell is all the RBs except the RBs with the DC subcarrier. The default for an LTE FDD cell is the first half of the RBs in each subframe and no RB in subframe 5, as in the lteview example configuration for E-TM3.1. Must be set for TDD: use the value that the enb software type publishes.",
       "type": "array"
     },
     "start_symb": {

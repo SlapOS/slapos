@@ -487,6 +487,17 @@ class TestGNBTestMode(ORSTestCase):
     self.assertEqual(cell['pdsch']['mcs'], 28)
     self.assertEqual(cell['pdsch']['start_symb'], 2)
 
+  # the enb publishes the request parameters of the view software type for
+  # the cell in test mode: one entry per slot, no PDSCH in S and U slots
+  def test_published_view_parameters(self):
+    conn = json.loads(self.computer_partition.getConnectionParameterDict()['_'])
+    view = json.loads(conn['TEST-MODE.view-parameters'])['CELL0']
+    d = [0, 52, 54, 52]
+    self.assertEqual(view['start_symb'], 2)
+    # the cell sets ssb_nr_arfcn: the view uses it
+    self.assertEqual(view['ssb_nr_arfcn'], gnb_param_dict1['cell1']['ssb_nr_arfcn'])
+    self.assertEqual(view['prb_range'], [d, d, [], [], [], [], [], [], [], []] * 2)
+
 # TestORSView requests the view software type of the ORS software release with
 # the view parameters that TestGNBTestMode publishes for CELL0. The uplink of
 # an ORS is measured by the view of this ORS.

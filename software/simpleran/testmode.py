@@ -72,6 +72,81 @@ def lte_prb_range(n_rb, subframes='DDDDDDDDDD'):
   return [r if t == 'D' and i != 5 else [] for i, t in enumerate(subframes)]
 
 
+def nr_tdd_slots(tdd_ul_dl_config, subcarrier_spacing):
+  """nr_tdd_slots returns the types (D, S or U) of the slots of a 10 ms frame
+  of an NR TDD cell. tdd_ul_dl_config is the cell parameter: a pattern
+  string, or a dictionary with pattern1 and pattern2."""
+  if isinstance(tdd_ul_dl_config, dict):
+    pattern = ''
+    for k in ('pattern1', 'pattern2'):
+      q = tdd_ul_dl_config.get(k)
+      if q:
+        n = int(q['period'] * subcarrier_spacing / 15)
+        pattern += ('D' * q['dl_slots']
+                    + 'S' * (n - q['dl_slots'] - q['ul_slots'])
+                    + 'U' * q['ul_slots'])
+  else:
+    pattern = tdd_ul_dl_config.split()[0]
+  n_slot = 10 * subcarrier_spacing // 15
+  return (pattern * n_slot)[:n_slot]
+
+
+def view_parameters(cell):
+  """view_parameters returns the request parameters of the view software
+  type for a cell of the enb software type."""
+  tdd = cell.get('rf_mode') == 'tdd'
+  if cell['cell_type'] == 'nr':
+    rbs = nr_prb_range(nr_n_rb(cell['bandwidth'], cell['subcarrier_spacing']))
+    p = {
+      'nr_band':            cell['nr_band'],
+      'dl_nr_arfcn':        cell['dl_nr_arfcn'],
+      'bandwidth':          cell['bandwidth'],
+      'subcarrier_spacing': cell['subcarrier_spacing'],
+      'ssb_pos_bitmap':     cell['ssb_pos_bitmap'],
+      'ssb_period':         20,
+      'dmrs_type_a_pos':    nr_dmrs_type_a_pos(cell['bandwidth']),
+      'start_symb':         nr_dmrs_type_a_pos(cell['bandwidth']),
+    }
+    p['ssb_nr_arfcn'] = cell.get('ssb_nr_arfcn')
+    if not p['ssb_nr_arfcn']:
+      # the SSB that lteenb selects for the cell, as slaplte.jinja2
+      from xlte import nrarfcn as xnrarfcn
+      p['ssb_nr_arfcn'] = xnrarfcn.dl2ssb(cell['dl_nr_arfcn'], cell['nr_band'],
+        cell['bandwidth'], cell['subcarrier_spacing'])[0]
+    if tdd:
+      slots = nr_tdd_slots(cell['tdd_ul_dl_config'], cell['subcarrier_spacing'])
+      p['prb_range'] = [rbs if t == 'D' else [] for t in slots]
+    else:
+      p['prb_range'] = rbs
+    return p
+  if cell['cell_type'] == 'lte':
+    p = {
+      'dl_earfcn':  cell['dl_earfcn'],
+      'bandwidth':  cell['bandwidth'],
+    }
+    subframes = 'DDDDDDDDDD'
+    if tdd:
+      # "[Configuration 2] DSUDDDSUDD (5ms, ...), S-slot=10DL:2GP:2UL, ..."
+      token = cell['tdd_ul_dl_config'].split()
+      p['uldl_config'] = int(token[1].rstrip(']'))
+      p['sp_config'] = 7
+      subframes = token[2]
+    p['prb_range'] = lte_prb_range(lte_n_rb_dl(cell['bandwidth']), subframes)
+    return p
+  raise ValueError('cell_type %r: no view parameters' % cell['cell_type'])
+
+
+def view_parameter_dict(icell_dict):
+  """view_parameter_dict returns the view parameters of the cells in test
+  mode, by cell reference."""
+  out = {}
+  for ref, icell in sorted(icell_dict.items()):
+    cell = icell['_']
+    if cell.get('cell_kind') == 'enb' and enabled(cell):
+      out[ref] = view_parameters(cell)
+  return out
+
+
 def report_url(base_url, user, password):
   """report_url returns the URL of the view report through the monitor, with
   the monitor user and password in the URL, as monitor-setup-url."""

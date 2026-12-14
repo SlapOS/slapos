@@ -771,6 +771,18 @@ class TestENB_TestMode(AmariTestCase):
       ),
     ])
 
+  # the enb publishes the request parameters of the view software type for
+  # the cell in test mode. They match the defaults of TestView.
+  def test_published_view_parameters(t):
+    conn = json.loads(t.computer_partition.getConnectionParameterDict()['_'])
+    view = json.loads(conn['TEST-MODE.view-parameters'])[t.ref('RU1.CELL')]
+    assertMatch(t, view, dict(
+      nr_band=74,  dl_nr_arfcn=300300,  ssb_nr_arfcn=299790,
+      bandwidth=15,  subcarrier_spacing=15,
+      dmrs_type_a_pos=2,  start_symb=2,
+      prb_range=[0, 39, 40, 39],
+    ))
+
 
 # TestENB_TestModeLTE verifies that an LTE cell with test_mode enabled sends
 # the PDSCH test signal with the MCS of E-TM3.1.
@@ -799,6 +811,15 @@ class TestENB_TestModeLTE(TestENB_TestMode):
         test_mode=dict(type='pdsch', pdsch_retx=False, rnti=256),
       ),
     ])
+
+  def test_published_view_parameters(t):
+    conn = json.loads(t.computer_partition.getConnectionParameterDict()['_'])
+    view = json.loads(conn['TEST-MODE.view-parameters'])[t.ref('RU1.CELL')]
+    r = [0, 12]
+    t.assertEqual(view, dict(
+      dl_earfcn=100,  bandwidth=5,
+      prb_range=[r, r, r, r, r, [], r, r, r, r],
+    ))
 
 
 # ---- view ----
@@ -996,18 +1017,81 @@ class TestViewLTE(TestView):
     })
 
 
-# TestTestMode verifies the values that testmode.py computes for the view
-# software type.
+# TestTestMode verifies the view parameters that testmode.py computes for
+# the cells in test mode, for FDD and TDD cells.
 class TestTestMode(unittest.TestCase):
   def test_nr_prb_range(t):
     # the RBs with the DC subcarrier are not demodulated
     t.assertEqual(testmode.nr_prb_range(25),  [0, 12, 13, 12])
     t.assertEqual(testmode.nr_prb_range(106), [0, 52, 54, 52])
 
+  def test_nr_tdd_slots(t):
+    t.assertEqual(testmode.nr_tdd_slots(
+      'DDDDDDDSUU (5ms,   7DL/2UL), S-slot=6DL:4GP:4UL, default', 30),
+      'DDDDDDDSUU' * 2)
+    t.assertEqual(testmode.nr_tdd_slots(
+      'DDDSU      (2.5ms, 2DL/2UL), S-slot=6DL:4GP:4UL, reduced latency, balanced downlink and uplink', 30),
+      'DDDSU' * 4)
+    t.assertEqual(testmode.nr_tdd_slots({
+      'pattern1': dict(period=5, dl_slots=3, dl_symbols=6, ul_slots=6, ul_symbols=4),
+    }, 30), 'DDDSUUUUUU' * 2)
+    t.assertEqual(testmode.nr_tdd_slots({
+      'pattern1': dict(period=2.5, dl_slots=3, dl_symbols=6, ul_slots=1, ul_symbols=4),
+      'pattern2': dict(period=2.5, dl_slots=2, dl_symbols=0, ul_slots=2, ul_symbols=0),
+    }, 30), 'DDDSUDDSUU' * 2)
+
+  def test_view_parameters_nr_tdd(t):
+    view = testmode.view_parameters(dict(
+      cell_type='nr', rf_mode='tdd', nr_band=78, dl_nr_arfcn=632628,
+      ssb_nr_arfcn=632544, ssb_pos_bitmap='10000000',
+      bandwidth=20, subcarrier_spacing=30,
+      tdd_ul_dl_config='DDDSUUDDDD (5ms,   7DL/2UL), S-slot=6DL:4GP:4UL, same ratios as default'))
+    d = [0, 25, 26, 25]
+    t.assertEqual(view, dict(
+      nr_band=78, dl_nr_arfcn=632628, ssb_nr_arfcn=632544,
+      ssb_pos_bitmap='10000000', ssb_period=20,
+      bandwidth=20, subcarrier_spacing=30,
+      dmrs_type_a_pos=2, start_symb=2,
+      prb_range=[d, d, d, [], [], [], d, d, d, d] * 2,
+    ))
+
+  def test_view_parameters_lte_tdd(t):
+    view = testmode.view_parameters(dict(
+      cell_type='lte', rf_mode='tdd', dl_earfcn=38050, bandwidth=20,
+      tdd_ul_dl_config='[Configuration 2] DSUDDDSUDD (5ms,  6DL/2UL), S-slot=10DL:2GP:2UL, default'))
+    r = [0, 50]
+    # D subframes, except subframe 5 (SIB1)
+    t.assertEqual(view, dict(
+      dl_earfcn=38050, bandwidth=20, uldl_config=2, sp_config=7,
+      prb_range=[r, [], [], r, r, [], [], [], r, r],
+    ))
+
   def test_report_url(t):
     t.assertEqual(testmode.report_url(
       'https://[2001:db8::1]:8035/', 'admin', 'p@ss/word'),
       'https://admin:p%40ss%2Fword@[2001:db8::1]:8035/private/log/view-report.html')
+
+  # an NR cell with ssb_nr_arfcn gives this SSB to the view. Without
+  # ssb_nr_arfcn, view_parameters computes the SSB with xlte, as
+  # slaplte.jinja2: the python of the tests does not have xlte, thus
+  # TestENB_TestMode verifies this case in the instance.
+  def test_view_parameters_ssb(t):
+    nr = dict(cell_kind='enb', cell_type='nr', rf_mode='fdd', nr_band=28,
+              dl_nr_arfcn=156000, bandwidth=5, subcarrier_spacing=15,
+              ssb_pos_bitmap='1000', ssb_nr_arfcn=156100,
+              test_mode={'enabled': True})
+    view = testmode.view_parameter_dict({'CELL_a': {'_': nr}})
+    t.assertEqual(view['CELL_a']['ssb_nr_arfcn'], 156100)
+
+  def test_view_parameter_dict(t):
+    cell = dict(cell_kind='enb', cell_type='lte', rf_mode='fdd',
+                dl_earfcn=100, bandwidth=5)
+    icell_dict = {
+      'CELL_a': {'_': dict(cell, test_mode={'enabled': True})},
+      'CELL_b': {'_': cell},
+      'CELL_c': {'_': dict(cell, cell_kind='ue', test_mode={'enabled': True})},
+    }
+    t.assertEqual(list(testmode.view_parameter_dict(icell_dict)), ['CELL_a'])
 
 
 # ---- misc ----
