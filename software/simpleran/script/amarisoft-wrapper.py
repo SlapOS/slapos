@@ -174,7 +174,11 @@ else:
     proc = subprocess.run([amarisoft_binary, '-d', options['amarisoft-config-file']], timeout=1,
       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, check=False)
 
-    if proc.returncode or file_missing or new_hash != previous_hash or new_service not in service_list or \
+    # All services run the same amarisoft binary and bind the same ports,
+    # so the service directory must contain new_service only
+    stale_service = service_list != [new_service]
+
+    if proc.returncode or file_missing or new_hash != previous_hash or stale_service or \
       update_service_needed:
 
         if proc.returncode:
@@ -208,11 +212,13 @@ else:
                       options['service-directory'], new_service), tmp_dir=options['bin-directory'])
 
             # Restart amarisoft service
-            if new_hash != previous_hash or (new_service not in service_list) or update_service_needed:
+            if new_hash != previous_hash or stale_service or update_service_needed:
                 if new_hash != previous_hash:
                     reason = f'{new_hash} != {previous_hash}'
-                elif (new_service not in service_list):
+                elif new_service not in service_list:
                     reason = f'{new_service} is missing'
+                elif stale_service:
+                    reason = f'stale services in {service_list}'
                 elif update_service_needed:
                     reason = f'service needs updating'
                 print(f'{reason}, restarting {amarisoft_service}')
