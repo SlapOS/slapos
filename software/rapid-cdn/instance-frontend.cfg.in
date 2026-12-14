@@ -64,6 +64,7 @@ parts =
   promise-backend-haproxy-http
   promise-backend-haproxy-https
   promise-backend-haproxy-configuration
+  promise-backend-haproxy-resolver
 
   slave-introspection-frontend
   slave-introspection-graceful
@@ -930,6 +931,20 @@ cron-entries = ${directory:etc}/cron.d
 name = backend-haproxy-save-server-state
 frequency = */5 * * * *
 command = ${backend-haproxy-save-server-state:wrapper-path}
+
+[backend-haproxy-resolver-check]
+recipe = slapos.cookbook:wrapper
+command-line = {{ software_parameter_dict['haproxy_resolver_check'] }} ${directory:run}/${backend-haproxy-configuration:stats-socket-name} rapid-cdn ${directory:run}/backend-haproxy-resolver-counter.json
+wrapper-path = ${directory:bin}/backend-haproxy-resolver-check
+
+# backends given by hostname fail together when the resolver of the node
+# fails: report the resolver
+[promise-backend-haproxy-resolver]
+<= monitor-promise-base
+promise = check_command_execute
+name = backend-haproxy-resolver.py
+config-command = ${backend-haproxy-resolver-check:wrapper-path}
+config-frequency = 5
 
 [backend-haproxy-rsyslogd-lazy-graceful]
 < = jinja2-template-base

@@ -20,6 +20,18 @@ Unreleased
 
 Changes on ``master`` since 1.0.531 (`compare <https://lab.nexedi.com/nexedi/slapos/-/compare/1.0.531...master>`__).
 
+A promise reports a failing DNS resolver of the frontend node
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The promise ``backend-haproxy-resolver.py`` fails when most DNS queries of
+backend-haproxy to a nameserver of ``/etc/resolv.conf`` got no answer or an
+error in the last 5 minutes, or when the node has no nameserver. Its message
+names the nameserver and the kinds of failures, so that backends failing
+because the resolver of the node fails are not taken for a problem of the
+backends or of haproxy.
+(`!2337 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2337>`__)
+
 backend-haproxy keeps backend addresses across reloads and restarts
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 **[operator]**

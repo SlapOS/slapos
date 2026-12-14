@@ -51,6 +51,7 @@ T-3/etc/plugin/__init__.py
 T-3/etc/plugin/attachment-state.py
 T-3/etc/plugin/backend-client-caucase-updater.py
 T-3/etc/plugin/backend-haproxy-configuration.py
+T-3/etc/plugin/backend-haproxy-resolver.py
 T-3/etc/plugin/backend-haproxy-statistic-frontend.py
 T-3/etc/plugin/backend_haproxy_http.py
 T-3/etc/plugin/backend_haproxy_https.py
@@ -77,6 +78,7 @@ T-4/etc/plugin/__init__.py
 T-4/etc/plugin/attachment-state.py
 T-4/etc/plugin/backend-client-caucase-updater.py
 T-4/etc/plugin/backend-haproxy-configuration.py
+T-4/etc/plugin/backend-haproxy-resolver.py
 T-4/etc/plugin/backend-haproxy-statistic-frontend.py
 T-4/etc/plugin/backend_haproxy_http.py
 T-4/etc/plugin/backend_haproxy_https.py

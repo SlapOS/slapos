@@ -44,6 +44,7 @@ import unittest
 from unittest import skip
 import ssl
 import time
+import socketserver
 import tempfile
 import ipaddress
 import psutil
@@ -506,6 +507,8 @@ class TestDataMixin(object):
       'frontend_haproxy_configuration_last_state',
       # written by the graceful reload or by cron
       'backend-haproxy.state',
+      # written by the resolver promise
+      'backend-haproxy-resolver-counter.json',
       'validate_configuration_state_signature',
       # atomic-write temp, present only between write and rename
       '.tmp',
@@ -9649,6 +9652,53 @@ class TestSlaveBackendResolution(SlaveHttpFrontendTestCase):
     self.assertEqual(
       sorted(self.getBackendServerDict()),
       sorted(q.split()[3] for q in line_list[2:] if q))
+
+  def test_resolver_check(self):
+    resolver_check = os.path.join(
+      self.instance_path, self.getPartitionId('caddy-frontend-1'), 'bin',
+      'backend-haproxy-resolver-check')
+    for _ in range(2):
+      return_code, output = subprocess_status_output([resolver_check])
+      self.assertEqual(0, return_code, output)
+
+  def test_resolver_check_reports_failing_nameserver(self):
+    # the resolver of the test node answers, so the counters of a failing
+    # nameserver come from a stand-in of the stats socket
+    show_resolvers = (
+      'Resolvers section rapid-cdn\n'
+      ' nameserver 192.0.2.53:\n'
+      '  sent:        %s\n'
+      '  valid:       %s\n'
+      '  nx:          0\n'
+      '  refused:     %s\n')
+    reply_list = [show_resolvers % (10, 10, 0), show_resolvers % (40, 12, 3)]
+
+    class Handler(socketserver.StreamRequestHandler):
+      def handle(self):
+        self.rfile.readline()
+        self.wfile.write(reply_list.pop(0).encode())
+
+    directory = tempfile.mkdtemp()
+    self.addCleanup(shutil.rmtree, directory)
+    stats_socket = os.path.join(directory, 'stats.sock')
+    server = socketserver.UnixStreamServer(stats_socket, Handler)
+    self.addCleanup(server.server_close)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    self.addCleanup(server.shutdown)
+    command = [
+      os.path.join(self.software_path, 'bin', 'haproxy-resolver-check'),
+      stats_socket, 'rapid-cdn', os.path.join(directory, 'counter.json')]
+
+    return_code, output = subprocess_status_output(command)
+    self.assertEqual(0, return_code, output)
+    return_code, output = subprocess_status_output(command)
+    self.assertEqual(1, return_code, output)
+    self.assertEqual(
+      'The DNS resolver of the node fails, backends given by hostname are not'
+      ' resolved:\n'
+      '  nameserver 192.0.2.53: 28 of 30 queries failed'
+      ' (no reply 25, refused 3)\n',
+      output.decode())
 
   def getTrafficProcessInfoList(self):
     # services are named <name>-<hash>-on-watch
