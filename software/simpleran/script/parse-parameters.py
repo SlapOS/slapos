@@ -179,6 +179,9 @@ except (IndexError, ValueError):
     pass
 
 # Lan info
+# Default values for a machine without IPv4 address on its LAN interfaces
+lan_ipv4 = '0.0.0.0'
+lan_mac = '00:00:00:00:00:00'
 for i in netifaces.interfaces():
     if not (i.startswith('slaptun') or i.startswith('slaptap') or i.startswith('re6stnet') or i == 'lo'):
         a = netifaces.ifaddresses(i)
