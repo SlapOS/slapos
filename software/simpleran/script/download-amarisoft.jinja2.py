@@ -390,17 +390,19 @@ if check_amarisoft or check_fpga or (not has_license):
                 ]
                 fpga_data_list = shacache_list(nc, meta, 'file-private:fpga')
 
-                nonce = fpga_data_list[0]['nonce'].encode()
-                nonce = run(f'openssl base64 -A -d', text=False, input=nonce).stdout
-                fpga_timestamp = int(fpga_data_list[0]['timestamp'])
-                src = nc.download(fpga_data_list[0]['sha512']) # Download from shacache
-                reader = DecryptingReader(src, private_symmetric_key, nonce) # Decrypt
-                with tempfile.TemporaryDirectory(dir=install_dir, prefix='.download-') as tmpdir:
-                    with open(f'{tmpdir}/fpga.bin', 'wb+') as f:
-                        shutil.copyfileobj(reader, f)
-                    write_timestamp(f'{tmpdir}/timestamp', fpga_timestamp)
-                    write_timestamp(f'{tmpdir}/download_time', int(time.time()))
-                    swap_dir(tmpdir, fpga_path)
+                if fpga_data_list:
+
+                    nonce = fpga_data_list[0]['nonce'].encode()
+                    nonce = run(f'openssl base64 -A -d', text=False, input=nonce).stdout
+                    fpga_timestamp = int(fpga_data_list[0]['timestamp'])
+                    src = nc.download(fpga_data_list[0]['sha512']) # Download from shacache
+                    reader = DecryptingReader(src, private_symmetric_key, nonce) # Decrypt
+                    with tempfile.TemporaryDirectory(dir=install_dir, prefix='.download-') as tmpdir:
+                        with open(f'{tmpdir}/fpga.bin', 'wb+') as f:
+                            shutil.copyfileobj(reader, f)
+                        write_timestamp(f'{tmpdir}/timestamp', fpga_timestamp)
+                        write_timestamp(f'{tmpdir}/download_time', int(time.time()))
+                        swap_dir(tmpdir, fpga_path)
 
             if check_amarisoft and amarisoft_data_list:
                 log(f'New Amarisoft version has been installed in {amarisoft_path} '\

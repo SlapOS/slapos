@@ -20,6 +20,56 @@ Unreleased
 
 Changes on ``master`` since 1.0.531 (`compare <https://lab.nexedi.com/nexedi/slapos/-/compare/1.0.531...master>`__).
 
+A promise reports a failing DNS resolver of the frontend node
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The promise ``backend-haproxy-resolver.py`` fails when most DNS queries of
+backend-haproxy to a nameserver of ``/etc/resolv.conf`` got no answer or an
+error in the last 5 minutes, or when the node has no nameserver. Its message
+names the nameserver and the kinds of failures, so that backends failing
+because the resolver of the node fails are not taken for a problem of the
+backends or of haproxy.
+(`!2337 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2337>`__)
+
+backend-haproxy keeps backend addresses across reloads and restarts
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+backend-haproxy saves the resolved backend addresses to
+``var/run/backend-haproxy.state`` before each reload and every 5 minutes, and
+loads them when it starts. After a reload or a restart, backends given by
+hostname are served at once, also when the resolver does not answer.
+(`!2337 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2337>`__)
+
+Backend hostnames no longer delay the start of backend-haproxy
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+backend-haproxy used to resolve every backend hostname with a blocking lookup,
+one after another, before opening its ports, on each start, configuration check
+and reload. A slow or unreachable resolver kept the ports closed for the number
+of hostname backends times the resolver round trip, and a name that failed to
+resolve stayed disabled until the next restart. Backend hostnames are now
+resolved only by DNS, by haproxy in the background, with the nameservers of
+``/etc/resolv.conf``, and re-resolved every 60 s; on a resolver error the last
+known address is kept for 1 h. The ports open at once whatever the state of the
+resolver.
+(`!2337 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2337>`__)
+
+Backend hostnames are resolved by DNS only and prefer IPv4
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[user]**
+
+A backend given by hostname in ``url``, ``https-url``, the health check failover
+URLs or a ``netloc-list`` now follows changes of its DNS records within about a
+minute, without waiting for a restart of the frontend. When the name has both
+an IPv4 and an IPv6 address, the IPv4 address is used. The name is resolved by
+DNS only: a name known only to the frontend node, like ``localhost``, or a short
+name completed by its search domains, does not resolve anymore. Use the IP
+address of such a backend instead.
+(`!2337 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2337>`__)
+
 Free disk space is no longer checked per partition
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 **[operator]**
@@ -32,6 +82,17 @@ that were not at fault. The promise moved to the node monitoring instance
 5% of the disk size. Make sure each node running frontends has a monitoring
 instance.
 (`!2167 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2167>`__)
+
+Failed key reservations are retried
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The kedifa partition stores the key id of a slave or of the master only when
+kedifa returns a valid key id. A failed reservation is retried at the next run.
+An empty reservation, left by a failed reservation of an earlier release, is
+replaced automatically. Before, such a slave had key URLs without a key id, and
+on 1.0.516 and later the ``slave-key-download-url-ready-promise`` of the master
+partition stayed in failure.
 
 1.0.531 (2026-11-30)
 --------------------

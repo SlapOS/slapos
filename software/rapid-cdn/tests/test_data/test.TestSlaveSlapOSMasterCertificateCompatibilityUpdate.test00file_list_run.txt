@@ -7,6 +7,7 @@ T-2/var/run/logrotate-setup.state
 T-2/var/run/monitor-httpd.pid
 T-3/var/run/backend-haproxy-rsyslogd.pid
 T-3/var/run/backend-haproxy.pid
+T-3/var/run/backend-haproxy.sock
 T-3/var/run/backend_haproxy_configuration_last_state
 T-3/var/run/backend_haproxy_graceful_configuration_state_signature
 T-3/var/run/bhlog.sck

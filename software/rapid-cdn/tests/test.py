@@ -44,6 +44,7 @@ import unittest
 from unittest import skip
 import ssl
 import time
+import socketserver
 import tempfile
 import ipaddress
 import psutil
@@ -504,6 +505,10 @@ class TestDataMixin(object):
     self._test_file_list(['var', 'run'], [
       # can't be sure regarding its presence
       'frontend_haproxy_configuration_last_state',
+      # written by the graceful reload or by cron
+      'backend-haproxy.state',
+      # written by the resolver promise
+      'backend-haproxy-resolver-counter.json',
       'validate_configuration_state_signature',
       # atomic-write temp, present only between write and rename
       '.tmp',
@@ -712,6 +717,9 @@ class TestDataMixin(object):
         return 'any-ipv%s' % (address.version,)
       return 'ipv%s' % (address.version,)
 
+    with open('/proc/sys/net/ipv4/ip_local_port_range') as fh:
+      ephemeral_low, ephemeral_high = [int(q) for q in fh.read().split()]
+
     listening_set = set()
     for process_info in self.callSupervisorMethod('getAllProcessInfo'):
       if not process_info['pid'] or process_info['group'] == 'watchdog':
@@ -728,9 +736,14 @@ class TestDataMixin(object):
         except psutil.NoSuchProcess:
           continue
         except psutil.AccessDenied as access_denied:
-          # an exiting process denies access to its file descriptors
+          # an exiting process denies access to its file descriptors, and so
+          # does an exited one until its parent reaps it, like a job of crond
+          # until crond wakes up
           try:
-            process.wait(timeout=10)
+            if process.status() != psutil.STATUS_ZOMBIE:
+              process.wait(timeout=10)
+          except psutil.NoSuchProcess:
+            pass
           except psutil.TimeoutExpired:
             raise access_denied
           continue
@@ -740,6 +753,11 @@ class TestDataMixin(object):
               continue
             protocol = 'tcp'
           elif connection.raddr:
+            continue
+          elif ipaddress.ip_address(connection.laddr.ip).is_unspecified \
+              and ephemeral_low <= connection.laddr.port <= ephemeral_high:
+            # a client socket, as of a DNS resolver, which the kernel bound to
+            # an ephemeral port: replies reach it, no service listens on it
             continue
           else:
             protocol = 'udp'
@@ -6468,11 +6486,22 @@ class TestSlave(SlaveHttpFrontendTestCase, TestDataMixin, AtsMixin):
     self, path_stem, tokens, refetch_tokens,
     expected_survivors, expected_evicted):
     last_survivors, last_evicted = None, None
+    last_attempt = self._variant_capacity_max_attempts - 1
     for attempt in range(self._variant_capacity_max_attempts):
       path = '%s-attempt-%d' % (path_stem, attempt)
-      parameter_dict = self._primeVariantsAndReconfigure(path, tokens)
-      last_survivors, last_evicted = self._classifyVariants(
-        parameter_dict, path, refetch_tokens)
+      try:
+        parameter_dict = self._primeVariantsAndReconfigure(path, tokens)
+        last_survivors, last_evicted = self._classifyVariants(
+          parameter_dict, path, refetch_tokens)
+      except CurlException as e:
+        # The frontend can close an HTTP/3 connection during the request
+        # (curl 55 or 56, e.g. ngtcp2 ERR_DRAINING). The cache state is
+        # then unknown, so redo the attempt on a fresh path.
+        if attempt == last_attempt or e.command_returncode not in (55, 56):
+          raise
+        self.logger.warning(
+          'Attempt %d of %s lost a connection: %s', attempt, path_stem, e)
+        continue
       if (last_survivors == expected_survivors
           and last_evicted == expected_evicted):
         return
@@ -9426,6 +9455,298 @@ class TestKedifaUpdaterReload(SlaveHttpFrontendTestCase):
       self.assertEqual(
         certificate_pem,
         fakeHTTPSResult(parameter_dict['domain'], 'test-path').certificate)
+
+
+class TestKedifaReservation(SlaveHttpFrontendTestCase):
+  key_id_regex = r'^[a-z0-9]{32}$'
+
+  @classmethod
+  def getInstanceParameterDict(cls):
+    return {
+      '_': json.dumps({
+        'domain': 'example.com',
+        'port': HTTPS_PORT,
+        'plain_http_port': HTTP_PORT,
+        'kedifa_port': KEDIFA_PORT,
+        'caucase_port': CAUCASE_PORT,
+      })
+    }
+
+  @classmethod
+  def getSlaveParameterDictDict(cls):
+    return {'reservation': {'url': cls.backend_url}}
+
+  def getReservationDirectory(self):
+    reservation_directory, = glob.glob(os.path.join(
+      self.instance_path, '*', 'srv', 'reservation'))
+    return reservation_directory
+
+  def getReservationSection(self, section):
+    installed_cfg = configparser.ConfigParser(strict=False, interpolation=None)
+    # the partition records its parts in .installed-<name>.cfg
+    installed_cfg.read(glob.glob(os.path.join(
+      os.path.dirname(os.path.dirname(self.getReservationDirectory())),
+      '.installed*.cfg')))
+    return installed_cfg[section]
+
+  def assertKeyId(self, filename):
+    with open(filename) as fh:
+      key_id = fh.read()
+    self.assertRegex(key_id, self.key_id_regex)
+    return key_id
+
+  def test_failed_reservation_not_stored(self):
+    section = 'master-auth-random-generate'
+    section_dict = self.getReservationSection(section)
+    command = section_dict['command']
+    reservation = section_dict['file']
+    self.assertIn(reservation, command)
+    with tempfile.TemporaryDirectory() as tmpdir:
+      tmp_reservation = os.path.join(tmpdir, section)
+      command = command.replace(reservation, tmp_reservation)
+      for failure, failing_command in [
+        # kedifa answers 401 with an empty body to a client without certificate
+        ('http-error', re.sub(r'--cert \S+', '', command)),
+        ('connection-error', command.replace(
+          ']:%s/' % (KEDIFA_PORT,), ']:1/')),
+      ]:
+        self.assertNotEqual(command, failing_command)
+        subprocess.call(['sh', '-c', failing_command])
+        self.assertEqual([], os.listdir(tmpdir), failure)
+      subprocess.call(['sh', '-c', command])
+      self.assertEqual([section], os.listdir(tmpdir))
+      self.assertKeyId(tmp_reservation)
+
+  def test_invalid_reservation_replaced(self):
+    reservation_directory = self.getReservationDirectory()
+    master_reservation = os.path.join(
+      reservation_directory, 'master-auth-random-generate')
+    slave_reservation, = [
+      q for q in glob.glob(os.path.join(
+        reservation_directory, '*-auth-random-generate'))
+      if q != master_reservation]
+    # empty, as left by a failed reservation of older releases
+    with open(slave_reservation, 'w'):
+      pass
+    with open(master_reservation, 'w') as fh:
+      fh.write('NotAKeyId\n')
+
+    # the kedifa partition is processed again only when something changes,
+    # like an upgrade of the software release does
+    self.slap._force_slapos_node_instance_all = True
+    try:
+      self.slap.waitForInstance(self.instance_max_retry)
+    finally:
+      self.slap._force_slapos_node_instance_all = False
+    for _ in range(2):
+      self.slap.waitForInstance(self.instance_max_retry)
+    self.waitForKeyDownloadUrl()
+
+    slave_key_id = self.assertKeyId(slave_reservation)
+    master_key_id = self.assertKeyId(master_reservation)
+    base = 'https://[%s]:%s/' % (self.kedifa_ipv6, KEDIFA_PORT)
+
+    parameter_dict = self.requestSlaveInstance(
+      'reservation', self.getSlaveParameterDictDict()['reservation']
+    ).getConnectionParameterDict()
+    parameter_dict = self.parseParameterDict(parameter_dict)
+    self.assertEqual(
+      base + slave_key_id + '/generateauth',
+      parameter_dict['key-generate-auth-url'])
+    self.assertEqual(
+      base + slave_key_id + '?auth=', parameter_dict['key-upload-url'])
+
+    parameter_dict = self.parseConnectionParameterDict()
+    self.assertEqual(
+      base + master_key_id + '/generateauth',
+      parameter_dict['master-key-generate-auth-url'])
+    self.assertEqual(
+      base + master_key_id + '?auth=', parameter_dict['master-key-upload-url'])
+
+
+class TestSlaveBackendResolution(SlaveHttpFrontendTestCase):
+  """backend-haproxy does not resolve backend hostnames while it starts.
+
+  A blocking getaddrinfo() per server delays every traffic port by the number
+  of hostname backends times the resolver round trip, and leaves a server whose
+  name did not resolve disabled until the next restart.
+  """
+  backend_hostname_count = 50
+  traffic_service_list = ['frontend-haproxy', 'trafficserver', 'backend-haproxy']
+  start_timeout = 30
+
+  @classmethod
+  def getHostnameSlaveReferenceList(cls):
+    return ['hostname-%02d' % (i,) for i in range(cls.backend_hostname_count)]
+
+  @classmethod
+  def getInstanceParameterDict(cls):
+    return {
+      '_': json.dumps({
+        'domain': 'example.com',
+        'port': HTTPS_PORT,
+        'plain_http_port': HTTP_PORT,
+        'kedifa_port': KEDIFA_PORT,
+        'caucase_port': CAUCASE_PORT,
+      })
+    }
+
+  @classmethod
+  def getSlaveParameterDictDict(cls):
+    slave_dict = {
+      reference: {
+        'url': 'http://backend-%s.rapid-cdn-test.invalid:%s/' % (
+          reference, cls._server_http_port)}
+      for reference in cls.getHostnameSlaveReferenceList()}
+    slave_dict['ip'] = {'url': cls.backend_url}
+    return slave_dict
+
+  @classmethod
+  def waitForSlave(cls):
+    # hostname backends never resolve, they reply 503
+    cls.ignore_status_code_slave_list = [
+      '%s.example.com' % (q.replace('-', ''),)
+      for q in cls.getHostnameSlaveReferenceList()]
+    super().waitForSlave()
+
+  def getBackendServerDict(self):
+    server_dict = {}
+    for name, address, option in re.findall(
+      r'(?m)^  server (\S+) (\S+) ?(.*)$',
+      self._get_backend_haproxy_configuration()):
+      server_dict[name] = (address.rsplit(':', 1)[0].strip('[]'), option)
+    return server_dict
+
+  def test_backend_haproxy_resolves_at_runtime(self):
+    configuration = self._get_backend_haproxy_configuration()
+    self.assertRegex(
+      configuration, r'(?m)^resolvers rapid-cdn\n  parse-resolv-conf$')
+    self.assertRegex(
+      configuration,
+      r'(?m)^  default-server init-addr last,none resolvers rapid-cdn'
+      r' resolve-prefer ipv4$')
+    self.assertNotIn('libc', configuration)
+    server_dict = self.getBackendServerDict()
+    self.assertEqual(
+      sorted(['_ip-backend-http'] + [
+        '_%s-backend-http' % (q,)
+        for q in self.getHostnameSlaveReferenceList()]),
+      sorted(server_dict))
+    for name, (host, option) in server_dict.items():
+      self.assertNotIn('init-addr', option.split(), name)
+      self.assertNotIn('resolvers', option.split(), name)
+
+  def test_server_state_saved(self):
+    self.assertRegex(
+      self._get_backend_haproxy_configuration(),
+      r'(?m)^  load-server-state-from-file global$')
+    partition_path = os.path.join(
+      self.instance_path, self.getPartitionId('caddy-frontend-1'))
+    self.assertTrue(os.path.exists(os.path.join(
+      partition_path, 'etc', 'cron.d', 'backend-haproxy-save-server-state')))
+    state_file = os.path.join(
+      partition_path, 'var', 'run', 'backend-haproxy.state')
+    if os.path.exists(state_file):
+      os.unlink(state_file)
+    return_code, output = subprocess_status_output([os.path.join(
+      partition_path, 'bin', 'backend-haproxy-save-server-state')])
+    self.assertEqual(0, return_code, output)
+    with open(state_file) as fh:
+      line_list = fh.read().splitlines()
+    self.assertEqual('1', line_list[0])
+    self.assertEqual(
+      sorted(self.getBackendServerDict()),
+      sorted(q.split()[3] for q in line_list[2:] if q))
+
+  def test_resolver_check(self):
+    resolver_check = os.path.join(
+      self.instance_path, self.getPartitionId('caddy-frontend-1'), 'bin',
+      'backend-haproxy-resolver-check')
+    for _ in range(2):
+      return_code, output = subprocess_status_output([resolver_check])
+      self.assertEqual(0, return_code, output)
+
+  def test_resolver_check_reports_failing_nameserver(self):
+    # the resolver of the test node answers, so the counters of a failing
+    # nameserver come from a stand-in of the stats socket
+    show_resolvers = (
+      'Resolvers section rapid-cdn\n'
+      ' nameserver 192.0.2.53:\n'
+      '  sent:        %s\n'
+      '  valid:       %s\n'
+      '  nx:          0\n'
+      '  refused:     %s\n')
+    reply_list = [show_resolvers % (10, 10, 0), show_resolvers % (40, 12, 3)]
+
+    class Handler(socketserver.StreamRequestHandler):
+      def handle(self):
+        self.rfile.readline()
+        self.wfile.write(reply_list.pop(0).encode())
+
+    directory = tempfile.mkdtemp()
+    self.addCleanup(shutil.rmtree, directory)
+    stats_socket = os.path.join(directory, 'stats.sock')
+    server = socketserver.UnixStreamServer(stats_socket, Handler)
+    self.addCleanup(server.server_close)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    self.addCleanup(server.shutdown)
+    command = [
+      os.path.join(self.software_path, 'bin', 'haproxy-resolver-check'),
+      stats_socket, 'rapid-cdn', os.path.join(directory, 'counter.json')]
+
+    return_code, output = subprocess_status_output(command)
+    self.assertEqual(0, return_code, output)
+    return_code, output = subprocess_status_output(command)
+    self.assertEqual(1, return_code, output)
+    self.assertEqual(
+      'The DNS resolver of the node fails, backends given by hostname are not'
+      ' resolved:\n'
+      '  nameserver 192.0.2.53: 28 of 30 queries failed'
+      ' (no reply 25, refused 3)\n',
+      output.decode())
+
+  def getTrafficProcessInfoList(self):
+    # services are named <name>-<hash>-on-watch
+    process_info_list = [
+      q for q in self.callSupervisorMethod('getAllProcessInfo')
+      if q['name'].endswith('-on-watch')
+      and q['name'].rsplit('-', 3)[0] in self.traffic_service_list]
+    self.assertEqual(
+      sorted(self.traffic_service_list),
+      sorted(q['name'].rsplit('-', 3)[0] for q in process_info_list))
+    return process_info_list
+
+  def test_traffic_services_start_time(self):
+    address_set = set()
+    for process_info in self.getTrafficProcessInfoList():
+      process = psutil.Process(process_info['pid'])
+      for p in [process] + process.children(recursive=True):
+        for connection in p.net_connections(kind='tcp'):
+          if connection.status == psutil.CONN_LISTEN:
+            address_set.add(connection.laddr[:2])
+    self.assertTrue(address_set)
+
+    for process_info in self.getTrafficProcessInfoList():
+      self.callSupervisorMethod(
+        'stopProcess', '%(group)s:%(name)s' % process_info)
+    begin = time.time()
+    for process_info in self.getTrafficProcessInfoList():
+      self.callSupervisorMethod(
+        'startProcess', '%(group)s:%(name)s' % process_info, False)
+
+    def listening(address):
+      family = socket.AF_INET6 if ':' in address[0] else socket.AF_INET
+      with socket.socket(family, socket.SOCK_STREAM) as s:
+        s.settimeout(1)
+        return s.connect_ex(address) == 0
+
+    closed_set = set(address_set)
+    while closed_set and time.time() - begin < self.start_timeout:
+      closed_set = {q for q in closed_set if not listening(q)}
+      time.sleep(0.1)
+    self.assertEqual(
+      set(), closed_set,
+      'not listening %.1fs after start' % (time.time() - begin,))
 
 
 class TestFrontendReloadHttp3(SlaveHttpFrontendTestCase):

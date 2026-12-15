@@ -819,6 +819,29 @@ class PostfixTestCase(SlapOSInstanceTestCase):
       self.assertNotIn(b"x-bogosity", data[0][1].lower())
     self.assertEqual(self._dump_bogofilter_database(address), database)
 
+  def test_bcc_only_mail_gets_undisclosed_recipients_header(self):
+    parameter_dict = json.loads(
+      self.computer_partition.getConnectionParameterDict()["_"]
+    )
+    address = "testmail@example.com"
+    subject = "Bcc only %s" % time.time()
+    msg = MIMEText("A message with only Bcc recipients")
+    msg["Subject"] = subject
+    msg["From"] = address
+    with smtplib.SMTP(parameter_dict["imap-smtp-ipv6"],
+        int(parameter_dict["smtp-port"]), timeout=10) as smtp:
+      smtp.starttls(context=self._get_ssl_context())
+      smtp.login(address, "password123")
+      smtp.sendmail(address, [address], msg.as_string())
+
+    with self._imap(address) as imap:
+      uid = self._find_message(imap, "INBOX", subject, timeout=30)
+      self.assertIsNotNone(uid, "Bcc-only mail was not delivered to INBOX")
+      result, data = imap.uid(
+        "FETCH", uid, "(BODY.PEEK[HEADER.FIELDS (TO CC)])")
+      self.assertEqual(result, "OK")
+      self.assertEqual(data[0][1].strip(), b"To: undisclosed-recipients:;")
+
 
 class MuaAccessTestCase(SlapOSInstanceTestCase):
   """The keystore receives the certificates for the host names of mail

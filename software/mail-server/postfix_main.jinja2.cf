@@ -118,6 +118,9 @@ myhostname = {{ myhostname }}
 myorigin = {{ server_fqdn }}
 mydestination = localhost.$mydomain, localhost, localhost.localdomain
 
+local_header_rewrite_clients = permit_inet_interfaces permit_sasl_authenticated
+undisclosed_recipients_header = To: undisclosed-recipients:;
+
 {% if bogofilter_enable -%}
 # Bogofilter content filtering: authenticated users skip filtering,
 # all other connections are routed through the bogofilter pipe transport.

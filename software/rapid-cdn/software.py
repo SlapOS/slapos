@@ -215,6 +215,99 @@ def haproxy_master_reload():
     time.sleep(1)
 
 
+def _haproxy_stats_command(stats_socket, command):
+  os.chdir(os.path.dirname(stats_socket))
+  client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+  client.settimeout(30)
+  client.connect(os.path.basename(stats_socket))
+  client.sendall(command.encode() + b'\n')
+  client.shutdown(socket.SHUT_WR)
+  response = b''
+  while True:
+    chunk = client.recv(65536)
+    if not chunk:
+      break
+    response += chunk
+  client.close()
+  return response.decode(errors='replace')
+
+
+def haproxy_save_server_state():
+  stats_socket, state_file = sys.argv[1:]
+  response = _haproxy_stats_command(stats_socket, 'show servers state')
+  # the first line is the format version; anything else is an error message,
+  # which must not replace the last good state
+  if response.splitlines()[:1] != ['1']:
+    print(response)
+    sys.exit(1)
+  _atomic_write(state_file, response)
+
+
+# counters of "show resolvers" for each nameserver: a query without reply
+# increases only "sent"
+RESOLVER_ANSWER_COUNTER_LIST = ('valid', 'nx')
+RESOLVER_ERROR_COUNTER_LIST = (
+  'snd_error', 'refused', 'other', 'invalid', 'too_big', 'truncated',
+  'any_err', 'cname_error', 'outdated')
+
+
+def haproxy_resolver_check():
+  """Fails when most queries of a nameserver failed since the previous run,
+  so that a broken resolver of the node is reported as such, and not as
+  unreachable backends."""
+  stats_socket, resolvers, counter_file = sys.argv[1:]
+  response = _haproxy_stats_command(
+    stats_socket, 'show resolvers %s' % (resolvers,))
+  nameserver_dict = {}
+  counter_dict = None
+  for line in response.splitlines():
+    line = line.strip()
+    if line.startswith('nameserver '):
+      counter_dict = nameserver_dict.setdefault(
+        line[len('nameserver '):].rstrip(':'), {})
+    elif counter_dict is not None and ':' in line:
+      key, value = line.split(':', 1)
+      if value.strip().isdigit():
+        counter_dict[key.strip()] = int(value)
+  if not nameserver_dict:
+    print(response.strip())
+    print('backend-haproxy has no nameserver, check /etc/resolv.conf of the '
+          'node')
+    sys.exit(1)
+  try:
+    with open(counter_file) as fh:
+      previous_dict = json.load(fh)
+  except (IOError, ValueError):
+    previous_dict = {}
+  _atomic_write(counter_file, json.dumps(nameserver_dict))
+  problem_list = []
+  for nameserver, counter_dict in sorted(nameserver_dict.items()):
+    previous = previous_dict.get(nameserver)
+    if not previous:
+      continue
+    delta = {k: v - previous.get(k, 0) for k, v in counter_dict.items()}
+    # the counters restart with each haproxy worker
+    if any(v < 0 for v in delta.values()):
+      continue
+    sent = delta.get('sent', 0)
+    answer = sum(delta.get(k, 0) for k in RESOLVER_ANSWER_COUNTER_LIST)
+    error_dict = {
+      k: delta[k] for k in RESOLVER_ERROR_COUNTER_LIST if delta.get(k)}
+    no_reply = sent - answer - sum(error_dict.values())
+    if no_reply > 0:
+      error_dict['no reply'] = no_reply
+    if sent - answer > answer:
+      problem_list.append('nameserver %s: %s of %s queries failed (%s)' % (
+        nameserver, sent - answer, sent, ', '.join(
+          '%s %s' % q for q in sorted(error_dict.items()))))
+  if problem_list:
+    print('The DNS resolver of the node fails, backends given by hostname '
+          'are not resolved:')
+    for problem in problem_list:
+      print('  ' + problem)
+    sys.exit(1)
+
+
 def caucase_csr_sign_check():
   ca_url, ca_crt, user_key = sys.argv[1:]
   if len(_get_caucase_csr_list(ca_url, ca_crt, user_key)) != 0:
