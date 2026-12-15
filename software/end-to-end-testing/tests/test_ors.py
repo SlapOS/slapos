@@ -32,9 +32,9 @@ class WebsocketTestClass(e2e.EndToEndTestCase):
 
             with open(os.environ['SLAPOS_E2E_TEST_PARAMETER_FILE'], 'r') as f:
                 parameter_dict = json.load(f)
-            cls.logger.info(json.dumps(parameter_dict, indent=4))
+            # The values can be secrets, for example ssh_private_key
+            cls.logger.info(f"Test parameters: {', '.join(parameter_dict)}")
             for key in parameter_dict:
-                cls.logger.info(repr((key, parameter_dict[key])))
                 setattr(cls, key, parameter_dict[key])
             cls.init_ssh_client()
 
