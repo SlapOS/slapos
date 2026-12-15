@@ -12,7 +12,10 @@ This software release is used to run end-to-end test of SlapOS softwares on an a
   "tests": [
   {
     "url": "<url of test1 script>",
-    "md5sum": "MD5sum of test1 script"
+    "md5sum": "MD5sum of test1 script",
+    "parameter_list": [
+      {"key": "<name of a parameter of test1>", "value": "<value, a string>"}
+    ]
   },
   {
     "url": "<url of test2 python script>",
@@ -22,6 +25,11 @@ This software release is used to run end-to-end test of SlapOS softwares on an a
   ]
 }
 ```
+
+`parameter_list` is optional. The instance writes it to a JSON file, and gives the path of this file to the test in the
+environment variable `SLAPOS_E2E_TEST_PARAMETER_FILE`. Use `parameter_list` for the values that depend on a machine and
+for the secrets: keys, certificates, IP addresses, computer GUIDs and instance names. Do not write these values in a test.
+
 Example:
 (`e2e-parameters.json`)
 ```
