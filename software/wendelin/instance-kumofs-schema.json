@@ -4,6 +4,7 @@
   "additionalProperties": false,
   "properties": {
     "tcpv4-port": {
+      "title": "First TCP Port",
       "allOf": [
         {
           "$ref": "./schemas-definitions.json#/tcpv4port"
@@ -14,6 +15,7 @@
       ]
     },
     "ram-storage-size": {
+      "title": "RAM Storage Size (MB)",
       "description": "If 0 use disk storage, otherwise use ram and limit data size to this many megabytes",
       "default": 0,
       "type": "integer"

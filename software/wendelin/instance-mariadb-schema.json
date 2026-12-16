@@ -4,6 +4,7 @@
   "additionalProperties": false,
   "properties": {
     "tcpv4-port": {
+      "title": "First TCP Port",
       "allOf": [
         {
           "$ref": "./schemas-definitions.json#/tcpv4port"
@@ -14,34 +15,41 @@
       ]
     },
     "replication": {
+      "title": "Replication",
       "description": "Setup this mariadb as a replica of another mariadb",
       "type": "object",
       "default": {},
       "properties": {
         "upstream-mariadb-url": {
+          "title": "Upstream MariaDB URL",
           "description": "URL of the primary mariadb to replicate from",
           "type": "string"
         },
         "upstream-bootstrap-url": {
+          "title": "Upstream Bootstrap URL",
           "description": "URL of a recent mariadb backup to bootstrap replication from",
           "type": "string"
         },
         "upstream-caucased-url": {
+          "title": "Upstream Caucased URL",
           "description": "URL of the caucased server of the primary mariadb to request certificates from",
           "type": "string"
         },
         "replicate-with-tls": {
+          "title": "Replicate with TLS",
           "description": "Setup the replica to connect upstream with mTLS using the certificate signed by caucase",
           "type": "string",
           "default": true
         },
         "seconds-behind-master-threshold": {
+          "title": "Replication Lag Threshold (seconds)",
           "description": "Monitoring threshold for Seconds_Behind_Master in the replica, in seconds, -1 meaning no threshold",
           "type": "integer",
           "minimum": -1,
           "default": -1
         },
         "allow-tcp-connections-on-replica": {
+          "title": "Allow TCP Connections on Replica",
           "description": "Whether a replica should allow TCP connections",
           "type": "boolean",
           "default": true
@@ -83,32 +91,45 @@
         }
       ]
     },
+    "server-id": {
+      "title": "Server ID",
+      "description": "MariaDB server ID, used by replication. It must be different on each server of a replication. By default, a random value is generated once.",
+      "minimum": 1,
+      "maximum": 4294967295,
+      "type": "integer"
+    },
     "caucased": {
+      "title": "Caucased",
       "description": "Use a caucased server to obtain certificates for mTLS. Remote services can obtain certificates by pasting their CSRs here.",
       "type": "object",
       "default": {},
       "properties": {
         "enable": {
+          "title": "Enable Caucased",
           "description": "Enable an embedded caucased server running inside the mariadb partition",
           "type": "boolean",
           "default": true
         },
         "csr-to-sign": {
+          "title": "CSR to Sign",
           "description": "PEM-encoded string representing one or more CSRs to be signed by this caucased server",
           "type": "string"
         },
         "external-caucased-url": {
+          "title": "External Caucased URL",
           "description": "Provide the URL of an external caucased server to be used in place of an embedded one",
           "type": "string"
         }
       }
     },
     "ipv6-reverse-proxy": {
+      "title": "IPv6 Reverse Proxy",
       "description": "Grant IPv6 access to mariadb via a reverse-proxy. Requires caucase for mTLS.",
       "type": "object",
       "default": {},
       "properties": {
         "enable": {
+          "title": "Enable IPv6 Reverse Proxy",
           "description": "Enable IPv6 reverse-proxy. Always disabled when no (embedded or external) caucased server is provided.",
           "type": "boolean",
           "default": true
@@ -116,6 +137,7 @@
       }
     },
     "database-list": {
+      "title": "Database List",
       "description": "Databases to create and respective user credentials getting all privileges on it",
       "default": [
         {
@@ -133,14 +155,17 @@
         ],
         "properties": {
           "name": {
+            "title": "Database Name",
             "description": "Database name",
             "type": "string"
           },
           "user": {
+            "title": "User",
             "description": "User name",
             "type": "string"
           },
           "password": {
+            "title": "Password",
             "description": "User password",
             "type": "string"
           }
@@ -150,32 +175,39 @@
       "type": "array"
     },
     "backup": {
+      "title": "Backup",
       "description": "Backup control knobs",
       "properties": {
         "periodicity": {
+          "title": "Backup Periodicity",
           "description": "When to backup, specified in the same format as for systemd.time(7) calendar events (years & seconds not supported, DoW & DoM cannot be combined).",
           "default": "daily",
           "type": "string"
         },
         "retention-days": {
+          "title": "Backup Retention (days)",
           "description": "How many day backups must be retained, 0 meaning forever",
           "default": 7,
           "minimum": 0,
           "type": "integer"
         },
         "logical": {
+          "title": "Logical Backup",
           "description": "Logical backup (SQL dump) control knobs",
           "properties": {
             "enable": {
+              "title": "Enable Logical Backup",
               "description": "Enable logical backups",
               "type": "boolean",
               "default": true
             },
             "periodicity": {
+              "title": "Periodicity",
               "description": "When to SQL-dump, overriding the global backup periodicity",
               "type": "string"
             },
             "retention-days": {
+              "title": "Retention (days)",
               "description": "How many days SQL dumps must be retained, overriding the global backup retention value",
               "minimum": 0,
               "type": "integer"
@@ -185,18 +217,22 @@
           "type": "object"
         },
         "physical": {
+          "title": "Physical Backup",
           "description": "Physical backup (Mariabackup) control knobs",
           "properties": {
             "enable": {
+              "title": "Enable Physical Backup",
               "description": "Enable physical backups",
               "type": "boolean",
               "default": true
             },
             "periodicity": {
+              "title": "Periodicity",
               "description": "When to mariabackup, overriding the global backup periodicity",
               "type": "string"
             },
             "retention-days": {
+              "title": "Retention (days)",
               "description": "How many days mariabackups must be retained, overriding the global backup retention value",
               "minimum": 0,
               "type": "integer"
@@ -206,14 +242,17 @@
           "type": "object"
         },
         "incremental": {
+          "title": "Incremental Backup",
           "description": "Incremental backup (binlogs) control knobs",
           "properties": {
             "enable": {
+              "title": "Enable Incremental Backup",
               "description": "Enable incremental backups",
               "type": "boolean",
               "default": true
             },
             "retention-days": {
+              "title": "Retention (days)",
               "description": "How many days binlogs must be retained, overriding the global backup retention value",
               "minimum": 0,
               "type": "integer"
@@ -226,72 +265,87 @@
       "type": "object"
     },
     "innodb-buffer-pool-size": {
+      "title": "InnoDB Buffer Pool Size",
       "description": "See MariaDB documentation on innodb_buffer_pool_size",
       "minimum": 0,
       "type": "integer"
     },
     "innodb-buffer-pool-instances": {
+      "title": "InnoDB Buffer Pool Instances",
       "description": "See MariaDB documentation on innodb_buffer_pool_instances",
       "minimum": 1,
       "type": "integer"
     },
     "innodb-log-file-size": {
+      "title": "InnoDB Log File Size",
       "description": "See MariaDB documentation on innodb_log_file_size",
       "minimum": 0,
       "type": "integer"
     },
     "innodb-log-buffer-size": {
+      "title": "InnoDB Log Buffer Size",
       "description": "See MariaDB documentation on innodb_log_buffer_size",
       "minimum": 0,
       "type": "integer"
     },
     "long-query-time": {
+      "title": "Long Query Time",
       "description": "Number of seconds above which long queries are logged",
       "minimum": 0,
       "default": 1,
       "type": "number"
     },
     "max-connection-count": {
+      "title": "Maximum Connections",
       "description": "See MariaDB documentation on max_connections. If not provided, a value suitable for the number of request Zope processes is chosen.",
       "minimum": 0,
       "type": "integer"
     },
     "relaxed-writes": {
+      "title": "Relaxed Writes",
       "description": "When enabled, sets innodb_flush_log_at_trx_commit = 0, innodb_flush_method = nosync, innodb_doublewrite = 0 and sync_frm = 0 - RTFM, those options are dangerous",
       "default": false,
       "type": "boolean"
     },
     "character-set-server": {
+      "title": "Server Character Set",
       "description": "The server default character set",
       "default": "utf8mb4",
       "type": "string"
     },
     "collation-server": {
+      "title": "Server Collation",
       "description": "The server default collation",
       "default": "utf8mb4_general_ci",
       "type": "string"
     },
     "ssl": {
+      "title": "SSL",
       "description": "Enable and define SSL support for network connections",
       "default": {},
       "properties": {
         "ca-crt": {
+          "title": "CA Certificate",
           "description": "Certificate Authority's certificate, in PEM format",
           "type": "string"
         },
         "crt": {
+          "title": "Certificate",
           "description": "Server's certificate, in PEM format (mandatory to enable SSL support)",
           "type": "string"
         },
         "key": {
+          "title": "Private Key",
           "description": "Server's key, in PEM format (mandatory to enable SSL support)",
           "type": "string"
         },
         "crl": {
+          "title": "Certificate Revocation List",
           "description": "Server's certificate revocation list, in PEM format",
           "type": "string"
         },
         "cipher": {
+          "title": "Cipher",
           "description": "Permissible cipher specifications, separated by colons",
           "type": "string"
         }
@@ -299,11 +353,13 @@
       "type": "object"
     },
     "odbc-ini": {
+      "title": "odbc.ini",
       "description": "Contents of odbc.ini file, see unixodbc document",
       "default": "",
       "type": "string"
     },
     "environment-variables": {
+      "title": "Environment Variables",
       "description": "Extra environment variables for mysqld may be required to use third party ODBC libraries for CONNECT storage engine.",
       "items": {
         "type": "string"

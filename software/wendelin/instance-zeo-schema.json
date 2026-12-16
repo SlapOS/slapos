@@ -3,17 +3,20 @@
   "additionalProperties": false,
   "properties": {
     "backup": {
+      "title": "Backup",
       "description": "'%(backup)s' is expanded to partition's ZODB backup path (typically 'srv/backup/zodb'), and %(name)s with the export id",
       "default": "%(backup)s/%(name)s",
       "type": "string"
     },
     "family": {
+      "title": "Family",
       "description": "Opaque name used to regroup/separate mountpoints under different ZEO processes (must be valid as a file name and as a ConfigParser section name)",
       "default": "default",
       "pattern": "^[^<>:\"/\\|?*\\]\\[ ]*$",
       "type": "string"
     },
     "path": {
+      "title": "Path",
       "description": "FileStorage file path, '%(zodb)s' occurrences are replaced with the path to partition's srv/zodb directory, and %(name)s with the export id",
       "default": "%(zodb)s/%(name)s.fs",
       "type": "string"

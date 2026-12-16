@@ -4,6 +4,7 @@
   "additionalProperties": false,
   "properties": {
     "tcpv4-port": {
+      "title": "First TCP Port",
       "allOf": [
         {
           "$ref": "./schemas-definitions.json#/tcpv4port"
@@ -14,11 +15,13 @@
       ]
     },
     "postmaster": {
+      "title": "Postmaster",
       "description": "Mail address to send technical mails to. Non-empty value required for smptd relay service to be deployed. Values will be put in alias-dict as 'postmaster' key (alias-dict takes precedence)",
       "default": "",
       "type": "string"
     },
     "alias-dict": {
+      "title": "Aliases",
       "description": "Mail alias support",
       "default": {},
       "patternProperties": {
@@ -30,6 +33,7 @@
       "type": "object"
     },
     "relay": {
+      "title": "Relay",
       "description": "Forward outgoing mails to a specific relay. If enabled, relay must support TLS-encrypted SASL authentication.",
       "dependencies": {
         "host": [
@@ -38,10 +42,12 @@
       },
       "properties": {
         "host": {
+          "title": "Host",
           "description": "Host name or address of relay, with optional port (ex: '[example.com]:submission'). Enclosing hostname with [] prevents MX lookup.",
           "type": "string"
         },
         "sasl-credential": {
+          "title": "SASL Credential",
           "description": "SASL credential, in the login:password form",
           "type": "string"
         }
@@ -50,6 +56,7 @@
       "type": "object"
     },
     "divert": {
+      "title": "Divert",
       "description": "Intercept all mails and send them to given addresses instead of original recipient",
       "type": "array",
       "items": {
