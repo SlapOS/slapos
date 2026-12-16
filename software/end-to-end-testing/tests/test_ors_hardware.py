@@ -20,7 +20,8 @@ RERUN_TEST         = 1797000000 # Increase to force test suite to run test again
 ONLY_TESTS         = []         # Set test names to run only these tests while debugging
 
 PLMN               = "99999"
-TX_POWER_DBM       = 0          # The ORS antennas radiate: keep a low TX power
+TX_POWER_DBM       = -45        # The ORS antennas radiate: keep a low TX power
+RX_GAIN            = 0          # dB, a strong signal near the ORS must not saturate RX
 READY_TIMEOUT      = 3 * 60     # Seconds to wait until the cells run
 
 # Number of resource blocks for a bandwidth (MHz)
@@ -119,6 +120,7 @@ class ORSHardwareTest(SimpleranTestCase):
         for cell in ("cell1", "cell2"):
             if parameters.get(cell, {}).get("enable_cell", "").startswith("Enable"):
                 parameters[cell]["tx_power_dbm"] = TX_POWER_DBM
+                parameters[cell]["rx_gain"] = RX_GAIN
         return cls.service_request(cls.enb_gnb_instance_name, "enb-gnb", parameters)
 
     # Websocket
@@ -250,6 +252,14 @@ class ORSHardwareTest(SimpleranTestCase):
         for p, a in zip(published, applied):
             self.assertLess(abs(p - a), 0.5, f"TX gain is not applied: {published} != {applied}")
 
+    def check_rx_gain(self, config):
+        # 1 dB is the lowest RX gain of the RF hardware
+        applied = [float(c["gain"]) for c in config["rx_channels"]]
+        self.logger.info(f"RX gain: applied {applied}")
+        self.assertTrue(applied, "No RX channel")
+        for a in applied:
+            self.assertLessEqual(abs(a - RX_GAIN), 1, f"RX gain is not applied: {applied} != {RX_GAIN}")
+
     def check_core_link(self, nr, plmn=PLMN):
         link = self.enb_query("ng" if nr else "s1")
         link_list = link.get("ng_list" if nr else "s1_list", [])
@@ -291,6 +301,7 @@ class ORSHardwareTest(SimpleranTestCase):
             "RADIO.bandwidth": joined(f"{float(c[1])} MHz" for c in cells),
             "POWER.tx-power": lambda v: bool(v) and all(
                 p.startswith(f"{float(TX_POWER_DBM)} dBm") for p in v.split(" / ")),
+            "POWER.rx-gain": joined(f"{RX_GAIN} dB" for c in cells),
         }
         enb_expected.update(expected or {})
         self.check_connection_parameters(self.enb_gnb_instance_name, connection_params, enb_expected)
@@ -306,6 +317,7 @@ class ORSHardwareTest(SimpleranTestCase):
         for nr, bandwidth, pci, extra in cells:
             self.check_enb_cell(config, nr, pci, bandwidth, plmn=plmn, tac=tac)
         self.check_tx_gain(config, connection_params)
+        self.check_rx_gain(config)
         for nr in set(c[0] for c in cells):
             self.check_core_link(nr, plmn=plmn)
         self.check_running(len(cells))
