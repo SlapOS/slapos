@@ -19,8 +19,8 @@ The enb and the view of a side use the same SDR. Thus the test stops the view
 of the transmitting side and the enb of the receiving side first.
 
 The view publishes the parameters that it measures. The test reads the
-measurement records (view-measure.json.log) and the view report through the
-monitor of the view. A direction passes if the view locks on the cell, and
+measurement records (view-measure.json.log) and the view report with SSH, in
+the partition of the view. A direction passes if the view locks on the cell, and
 the SNR and the EVM are in the limits of CONFIG. The other values go into the
 report only.
 
@@ -31,7 +31,8 @@ state, for the next run.
 CONFIG gives the parameters. The parameter_list of the test in the
 end-to-end-testing instance replaces keys of CONFIG: the instance writes it to
 the file of SLAPOS_E2E_TEST_PARAMETER_FILE. A value is a string: the test
-reads it as JSON, for example "sides" or "cells".
+reads it as JSON, for example "sides" or "cells". The test also needs the
+parameters of simpleran_e2e.py, machines has the computers of the sides.
 """
 
 import datetime
@@ -41,16 +42,13 @@ import os
 import re
 import statistics
 import time
-import urllib.parse
-import warnings
 
-import requests
-import slapos.testing.e2e as e2e
+from simpleran_e2e import INSTANCE_ROOT, SimpleranTestCase, unwrap
 
 
 CONFIG = {
   # software release of the enb and of the view
-  'software_url': '/opt/slapos-view/software/simpleran/software-ors.cfg',
+  'software_url': '/opt/slapos-sr/software/simpleran/software-ors.cfg',
   'instance_prefix': 'e2e-simpleran-rf',
   # the enb and the view of a side use the SDR of ru.sdr_dev_list and of
   # view.sdr_dev. On simbox006, a cable connects the SDR100 boards sdr0 and
@@ -87,11 +85,9 @@ CONFIG = {
   ],
   # the view measures every measure_period seconds. A direction is measured
   # when the view has n_records locked records.
-  'measure_period': 60,
+  'measure_period': 10,
   'n_records': 3,
-  'timeout_publish_min': 40,
-  'timeout_measure_min': 20,
-  'timeout_report_min': 5,
+  'timeout_measure_min': 5,
   'min_snr_db': 20,
   # EVM limits of 3GPP TS 36.104 and TS 38.104 for the modulation of the test
   # mode: 64QAM for LTE (MCS 25, as E-TM3.1), 256QAM for NR (MCS 28)
@@ -108,10 +104,6 @@ KINDS = {
 
 # the enb publishes the view parameters of cell1 with this name
 ORS_CELL = 'CELL0'
-
-# the enb publishes this text in place of the SSB NR ARFCN of a cell until
-# lteenb runs
-SSB_PLACEHOLDER = '__SSB_NR_ARFCN__'
 
 DIRECTIONS = {
   # direction: (transmitting side, receiving side, cell key)
@@ -149,25 +141,6 @@ def load_config():
 
 def now_utc():
   return datetime.datetime.now(datetime.timezone.utc)
-
-
-def redact(url):
-  """redact removes the user and the password from url, for the log."""
-  u = urllib.parse.urlsplit(url)
-  return urllib.parse.urlunsplit(u._replace(netloc=u.netloc.rsplit('@', 1)[-1]))
-
-
-def redact_text(text):
-  """redact_text removes the user and the password from the URLs in text,
-  for the log."""
-  return re.sub(r'//[^/@\s]*@', '//', text)
-
-
-def sibling_url(url, filename):
-  """sibling_url returns the URL of filename in the directory of url."""
-  u = urllib.parse.urlsplit(url)
-  return urllib.parse.urlunsplit(
-    u._replace(path=u.path.rsplit('/', 1)[0] + '/' + filename))
 
 
 def parse_records(text):
@@ -239,13 +212,6 @@ def same_cell(published, cell):
   return all(published.get(k) == cell[k]
              for k in ('dl_earfcn', 'nr_band', 'dl_nr_arfcn', 'bandwidth')
              if k in cell)
-
-
-def view_state(connection_dict):
-  """view_state returns the published values of the view that change with
-  the cell."""
-  return json.dumps([connection_dict.get(k) for k in (
-    'cell-type', 'frequency-mhz', 'prb-range', 'ssb-nr-arfcn')])
 
 
 def as_json(value):
@@ -436,13 +402,15 @@ the verdict.</p>
 
 # ---- test ----
 
-class SimpleRANRFTest(e2e.EndToEndTestCase):
+class SimpleRANRFTest(SimpleranTestCase):
+
+  # The test does not use the frontends, and does not check the promises: they
+  # fail for some minutes after a start, until the frontends work.
+  check_frontend = False
 
   @classmethod
   def setUpClass(cls):
-    super().setUpClass()
     cls.config = load_config()
-    cls.parameter_dict = {}
     start = now_utc()
     cls.report_dir = os.path.join(
       os.path.dirname(os.path.abspath(os.environ['SLAPOS_E2E_TEST_LOG_FILE'])),
@@ -457,20 +425,15 @@ class SimpleRANRFTest(e2e.EndToEndTestCase):
       'amarisoft_version': [],
       'results': [],
     }
+    super().setUpClass()
     cls.logger.info('simpleran RF test: report in %s', cls.report_dir)
-    # a view that runs with the parameters of an earlier run writes records
-    # that the test must not use
-    for side in cls.config['sides']:
-      cls.stop(side, 'view')
 
   @classmethod
   def tearDownClass(cls):
-    for side in cls.config['sides']:
-      for kind in KINDS:
-        cls.stop(side, kind)
+    cls.request_and_apply(cls.initial_requests())
     cls.report['end'] = now_utc().isoformat(timespec='seconds')
     cls.write_report()
-    # super().tearDownClass destroys the requested instances: keep them
+    super().tearDownClass()
 
   # ---- instances ----
 
@@ -479,51 +442,33 @@ class SimpleRANRFTest(e2e.EndToEndTestCase):
     return '%s-%s-%s' % (cls.config['instance_prefix'], side, KINDS[kind][0])
 
   @classmethod
+  def initial_requests(cls):
+    """initial_requests stops all the instances: the enb and the view of a
+    side use the same SDR."""
+    return [cls.stop_request(side, kind)
+            for side in cls.config['sides'] for kind in KINDS]
+
+  @classmethod
   def request_on(cls, side, kind, parameter_dict, state):
-    """request_on requests the instance kind of side on the computer of
-    side."""
-    name = cls.name(side, kind)
-    _, software_type = KINDS[kind]
-    cls.parameter_dict[name] = parameter_dict
-    cls.logger.info('request %s: %s', name, state)
-    return cls._request(
-      cls.config['software_url'], name,
-      partition_parameter_kw={'_': json.dumps(parameter_dict)},
-      software_type=software_type, state=state,
-      filter_kw={'computer_guid': cls.config['sides'][side]['computer_guid']})
+    """request_on returns the request of the instance kind of side on the
+    computer of side."""
+    return {
+      'name': cls.name(side, kind),
+      'software_url': cls.config['software_url'],
+      'software_type': KINDS[kind][1],
+      'parameters': {'_': json.dumps(parameter_dict)},
+      'shared': False,
+      'computer_guid': cls.config['sides'][side]['computer_guid'],
+      'state': state,
+    }
 
   @classmethod
-  def stop(cls, side, kind):
-    """stop requests the stopped state with the last parameters of the
-    instance. It does nothing for an instance that does not exist."""
-    name = cls.name(side, kind)
-    parameter_dict = cls.parameter_dict.get(name)
-    try:
-      infos = cls.getInstanceInfos(name)
-    except Exception:
-      return
-    if parameter_dict is None:
-      parameter_dict = as_json(infos.parameter_dict.get('_', '{}'))
-    try:
-      cls.request_on(side, kind, parameter_dict, 'stopped')
-    except Exception as e:
-      cls.logger.error('stop %s: %s', name, e)
-
-  @classmethod
-  def wait_for(cls, what, function, timeout_min, interval=30):
-    """wait_for returns the first true value of function. It raises
-    TimeoutError after timeout_min minutes."""
-    t0 = time.time()
-    while True:
-      try:
-        value = function()
-      except Exception as e:
-        cls.logger.info('%s: %s', what, redact_text(str(e)))
-        value = None
-      if value:
-        return value
-      cls.logger.info('waiting: %s', what)
-      cls.checkTimeoutAndSleep(t0, timeout_min, 'timeout: ' + what, interval)
+  def stop_request(cls, side, kind):
+    """stop_request returns the request for the stopped state. It keeps the
+    parameters of the instance."""
+    info = cls.get_instance(cls.name(side, kind))
+    return cls.request_on(side, kind,
+                          unwrap(info['parameters']) if info else {}, 'stopped')
 
   def start_enb(self, side, cell):
     """start_enb starts the enb of side with cell in test mode, and returns
@@ -541,64 +486,40 @@ class SimpleRANRFTest(e2e.EndToEndTestCase):
       'management': dict({'xlog_enabled': False,
                           'check_core_network': False}, **s['enb']),
     }
-    self.request_on(side, 'enb', parameter_dict, 'started')
-    name = self.name(side, 'enb')
-
-    def published():
-      p = self.getInstanceInfos(name).connection_dict.get(
-        'TEST-MODE.view-parameters')
-      p = as_json(p or '{}').get(ORS_CELL)
-      if not p or SSB_PLACEHOLDER in json.dumps(p):
-        return None
-      return p if same_cell(p, cell) else None
-    return self.wait_for('view parameters of %s' % name, published,
-                         self.config['timeout_publish_min'])
+    request = self.request_on(side, 'enb', parameter_dict, 'started')
+    c = self.request_and_apply(request, check_promise=False)[request['name']]
+    published = as_json(c.get('TEST-MODE.view-parameters') or '{}').get(ORS_CELL)
+    self.assertTrue(published and same_cell(published, cell),
+                    'view parameters of %s: %s' % (request['name'], published))
+    return published
 
   def start_view(self, side, view_parameters):
     """start_view starts the view of side with view_parameters, and returns
     its connection parameters and the time of the request."""
     name = self.name(side, 'view')
-    try:
-      before = self.getInstanceInfos(name)
-      old_parameters = as_json(before.parameter_dict.get('_', '{}'))
-      old_state = view_state(before.connection_dict)
-    except Exception:
-      old_parameters, old_state = None, None
     parameter_dict = dict(view_parameters,
                           measure_period=self.config['measure_period'],
                           name=name, **self.config['sides'][side]['view'])
     since = now_utc()
-    self.request_on(side, 'view', parameter_dict, 'started')
-    # the published values are for the new cell only once they change
-    changed = old_parameters is not None and any(
-      old_parameters.get(k) != v for k, v in view_parameters.items())
-
-    def published():
-      c = self.getInstanceInfos(name).connection_dict
-      # the report URL has a host when the frontend of the monitor is ready
-      if not urllib.parse.urlsplit(c.get('report-url') or '').hostname or \
-          not c.get('frequency-mhz'):
-        return None
-      if changed and view_state(c) == old_state:
-        return None
-      return c
-    return self.wait_for('connection parameters of %s' % name, published,
-                         self.config['timeout_publish_min']), since
+    c = self.request_and_apply(
+      self.request_on(side, 'view', parameter_dict, 'started'),
+      check_promise=False)[name]
+    return c, since
 
   # ---- measurement ----
 
-  @staticmethod
-  def http_get(url):
-    with warnings.catch_warnings():
-      warnings.simplefilter('ignore')
-      r = requests.get(url, verify=False, timeout=60)
-    r.raise_for_status()
-    return r
+  def read_log(self, side, filename):
+    """read_log returns a file of the log directory of the view of side."""
+    info = self.get_instance(self.name(side, 'view'))
+    content = self.machines[info['computer_guid']].read_file(
+      '%s/%s/var/log/%s' % (
+        INSTANCE_ROOT, info['compute_partition_id'], filename))
+    return content or ''
 
-  def read_records(self, connection_dict, since):
-    url = sibling_url(connection_dict['report-url'], 'view-measure.json.log')
-    return select_records(parse_records(self.http_get(url).text), since,
-                          float(connection_dict['frequency-mhz']))
+  def read_records(self, side, connection_dict, since):
+    return select_records(
+      parse_records(self.read_log(side, 'view-measure.json.log')), since,
+      float(connection_dict['frequency-mhz']))
 
   def measure(self, name, direction):
     """measure runs one direction of a cell, adds the result to the report
@@ -617,37 +538,27 @@ class SimpleRANRFTest(e2e.EndToEndTestCase):
       return result
 
     # the enb and the view of a side use the same SDR
-    self.stop(tx, 'view')
-    self.stop(rx, 'enb')
+    self.request_and_apply([self.stop_request(tx, 'view'),
+                            self.stop_request(rx, 'enb')])
     view_parameters = self.start_enb(tx, cell)
     connection_dict, since = self.start_view(rx, view_parameters)
     version = connection_dict.get('amarisoft-version')
     if version:
       self.report['amarisoft_version'].append(version)
     result['frequency_mhz'] = float(connection_dict['frequency-mhz'])
-    self.logger.info('%s %s: %s -> %s at %s MHz, view report %s', name,
-                     direction, tx, rx, result['frequency_mhz'],
-                     redact(connection_dict['report-url']))
+    self.logger.info('%s %s: %s -> %s at %s MHz', name, direction, tx, rx,
+                     result['frequency_mhz'])
 
-    records = []
-    def readable():
-      self.read_records(connection_dict, since)
-      return True
-    def measured():
-      records[:] = self.read_records(connection_dict, since)
-      return len([r for r in records if r.get('locked')]) >= \
-        config['n_records']
-    try:
-      # the frontend of the view can answer 404 for some minutes after the
-      # view starts: the measure time starts when the log is readable
-      self.wait_for('measure log of %s' % self.name(rx, 'view'), readable,
-                    config['timeout_publish_min'])
-      self.wait_for('%d locked records of %s' % (config['n_records'],
-                                                  self.name(rx, 'view')),
-                    measured, config['timeout_measure_min'],
-                    interval=config['measure_period'])
-    except TimeoutError as e:
-      self.logger.error('%s', e)
+    t0 = time.time()
+    while True:
+      records = self.read_records(rx, connection_dict, since)
+      if len([r for r in records if r.get('locked')]) >= config['n_records']:
+        break
+      if time.time() - t0 > config['timeout_measure_min'] * 60:
+        self.logger.error('%s does not have %d locked records',
+                          self.name(rx, 'view'), config['n_records'])
+        break
+      time.sleep(2)
 
     summary = summarize(records, config['n_records'])
     checks, ok = evaluate(summary, cell['cell_type'], config)
@@ -656,18 +567,9 @@ class SimpleRANRFTest(e2e.EndToEndTestCase):
                   records=[r for r in records if r.get('locked')][-config['n_records']:])
     if summary['locked']:
       filename = '%s-%s-view-report.html' % (name, direction)
-      try:
-        # the frontend of the view can answer 404 or 503 for some minutes
-        content = self.wait_for(
-          'view report of %s %s' % (name, direction),
-          lambda: self.http_get(connection_dict['report-url']).content,
-          config['timeout_report_min'])
-        with open(os.path.join(self.report_dir, filename), 'wb') as f:
-          f.write(content)
-        result['view_report'] = filename
-      except Exception as e:
-        self.logger.error('view report of %s %s: %s', name, direction,
-                          redact_text(str(e)))
+      with open(os.path.join(self.report_dir, filename), 'w') as f:
+        f.write(self.read_log(rx, 'view-report.html'))
+      result['view_report'] = filename
     self.add_result(result)
     return result
 
