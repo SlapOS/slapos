@@ -33,7 +33,7 @@ import requests
 import netaddr
 import subprocess
 
-from test import yamlpp_load, assertNoAmarisoftInit, ENB_COM_WS_PORT, VIEW_COM_WS_PORT
+from test import yamlpp_load, assertNoAmarisoftInit, free_port, ENB_COM_WS_PORT, VIEW_COM_WS_PORT
 
 from slapos.testing.testcase import makeModuleSetUpAndTestCaseClass
 
@@ -41,9 +41,16 @@ setUpModule, ORSTestCase = makeModuleSetUpAndTestCaseClass(
     os.path.abspath(
         os.path.join(os.path.dirname(__file__), '..', 'software-ors.cfg')))
 
+# see free_port in test.py
+core_network_com_param_dict = {
+    'mme_com_ws_port': free_port('127.0.1.3'),
+    'ims_com_ws_port': free_port('127.0.1.5'),
+}
+
 core_network_param_dict = {
     'testing': True,
     'lte_mock': True,
+    **core_network_com_param_dict,
     "core_network_plmn": "00102",
     "network_name": "TEST",
     "network_short_name": "TEST"
@@ -634,6 +641,7 @@ class TestCoreNetworkMonitorGadgetUrl(ORSTestCase):
     return {'_': json.dumps({
       'testing': True,
       'lte_mock': True,
+      **core_network_com_param_dict,
       'slave-list': []
     })}
 

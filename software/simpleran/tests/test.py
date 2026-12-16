@@ -69,8 +69,9 @@ def free_port(addr='127.0.1.2'):
   finally:
     s.close()
 
-# remote API ports of the enb and view tests
+# remote API ports of the enb, ue and view tests
 ENB_COM_WS_PORT  = free_port()
+UE_COM_WS_PORT   = free_port()
 VIEW_COM_WS_PORT = free_port()
 
 
@@ -638,6 +639,7 @@ class UEsimTestCase4(RFTestCase4):
     return {'_': json.dumps({
         'testing':      True,
         'lte_mock':      True,
+        'com_ws_port':  UE_COM_WS_PORT,
     })}
 
   @classmethod
