@@ -525,9 +525,7 @@ class ENBTestCase4(RFTestCase4):
 
   # supervisord waits for the end of lteenb when it stops the service
   def test_enb_sh_wrapper_exec(t):
-    with open(t.ipath('bin/enb-sh-wrapper')) as f:
-      last_line = f.read().strip().splitlines()[-1]
-    t.assertRegex(last_line, r'^exec \S+/lteenb ')
+    assertExec(t, t.ipath('bin/enb-sh-wrapper'), 'lteenb')
 
 
 # ---- RU mixins to be used with RFTestCase4 ----
@@ -733,6 +731,10 @@ class UEsimTestCase4(RFTestCase4):
   # lte_mock: the ue wrapper does not run the Amarisoft init scripts
   def test_ue_sh_wrapper_mock(t):
     assertNoAmarisoftInit(t, t.ipath('bin/lte-ue-sh-wrapper'))
+
+  # supervisord waits for the end of lteue when it stops the service
+  def test_ue_sh_wrapper_exec(t):
+    assertExec(t, t.ipath('bin/lte-ue-sh-wrapper'), 'lteue')
 
 
 # instantiate UEsim tests
@@ -1121,6 +1123,13 @@ def assertNoAmarisoftInit(t, path):
     wrapper = f.read()
   for script in ('rm-tmp-lte', 'init-sdr', 'init-enb', 'init-ue', 'init-mme'):
     t.assertNotIn(script, wrapper)
+
+
+# assertExec asserts that the start script at path ends with the exec of binary.
+def assertExec(t, path, binary):
+  with open(path, 'r') as f:
+    last_line = f.read().strip().splitlines()[-1]
+  t.assertRegex(last_line, r'^exec \S+/%s ' % binary)
 
 
 # yamlpp_load loads yaml config file after preprocessing it.
