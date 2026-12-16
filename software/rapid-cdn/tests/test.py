@@ -9435,8 +9435,6 @@ class TestKedifaUpdaterReload(SlaveHttpFrontendTestCase):
 
   def test_new_certificate_served_when_updater_returns(self):
     parameter_dict = self.assertSlaveBase('reload')
-    kedifa_updater, = glob.glob(os.path.join(
-      self.instance_path, '*', 'etc', 'service', 'kedifa-updater*'))
     auth = mimikra.get(
       self.current_generate_auth,
       verify=self.kedifa_caucase_ca_certificate_file)
@@ -9449,9 +9447,8 @@ class TestKedifaUpdaterReload(SlaveHttpFrontendTestCase):
         data=certificate_pem + key_pem,
         verify=self.kedifa_caucase_ca_certificate_file)
       self.assertEqual(http.client.CREATED, upload.status_code)
-      return_code, output = subprocess_status_output(
-        [kedifa_updater, '--once'])
-      self.assertEqual(0, return_code, output)
+      # the supervised updater can hold the state lock
+      self.runKedifaUpdater()
       self.assertEqual(
         certificate_pem,
         fakeHTTPSResult(parameter_dict['domain'], 'test-path').certificate)
