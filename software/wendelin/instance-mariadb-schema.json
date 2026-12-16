@@ -38,7 +38,7 @@
         "replicate-with-tls": {
           "title": "Replicate with TLS",
           "description": "Setup the replica to connect upstream with mTLS using the certificate signed by caucase",
-          "type": "string",
+          "type": "boolean",
           "default": true
         },
         "seconds-behind-master-threshold": {
