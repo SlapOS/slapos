@@ -39,6 +39,7 @@ import json
 import socket
 import io
 import math
+import re
 import struct
 import subprocess
 import urllib.parse
@@ -512,6 +513,14 @@ class ENBTestCase4(RFTestCase4):
   # lte_mock: the enb wrapper does not run the Amarisoft init scripts
   def test_enb_sh_wrapper_mock(t):
     assertNoAmarisoftInit(t, t.ipath('bin/enb-sh-wrapper'))
+
+  # the enb wrapper runs sdr_util on the SDR devices of the instance only
+  def test_enb_sh_wrapper_sdr_util(t):
+    with open(t.ipath('bin/enb-sh-wrapper')) as f:
+      wrapper = f.read()
+    dev_list = re.findall(r'/dev/sdr(\d+)', t.rf_cfg['rf_driver']['args'])
+    t.assertEqual(re.findall(r'/sdr_util (.*)\)', wrapper),
+                  ['-c %s version' % n for n in sorted(set(dev_list), key=int)])
 
   # supervisord waits for the end of lteenb when it stops the service
   def test_enb_sh_wrapper_exec(t):

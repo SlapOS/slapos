@@ -168,6 +168,19 @@ pidfile = ${directory:run}/enb.pid
 hash-files =
   ${enb-rotate-sh-wrapper:output}
 
+{#- sdr_util must only open the SDR devices of this instance: libsdr resets the
+    DMA header setting of a device when it closes it, and this breaks a
+    program, such as lteue, that initializes the device at the same time. #}
+{%- set sdr_dev_list = [] %}
+{%- for ru_ref, iru in rulib.iru_dict|dictsort %}
+{%-   set ru = iru['_'] %}
+{%-   if ru.ru_link_type == 'sdr' %}
+{%-     do sdr_dev_list.extend(ru.sdr_dev_list) %}
+{%-   elif ru.ru_link_type == 'cpri' %}
+{%-     do sdr_dev_list.append(ru.cpri_link.sdr_dev) %}
+{%-   endif %}
+{%- endfor %}
+
 [enb-sh-wrapper]
 recipe = slapos.recipe.template
 output = ${directory:bin}/${:_buildout_section_name_}
@@ -193,7 +206,9 @@ inline =
          done)
   System info: $(uname -a)
   ./sdr_util version:
-  $({{ amarisoft['sdr_dir'] }}/sdr_util version)
+{%- for n in sdr_dev_list | unique | sort %}
+  $({{ amarisoft['sdr_dir'] }}/sdr_util -c {{ n }} version)
+{%- endfor %}
   
   EOF
   # Remove obsolete logs
