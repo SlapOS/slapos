@@ -9560,6 +9560,41 @@ class TestKedifaReservation(SlaveHttpFrontendTestCase):
     self.assertEqual(
       base + master_key_id + '?auth=', parameter_dict['master-key-upload-url'])
 
+  def test_new_reservation_published_in_same_run(self):
+    reservation_directory = self.getReservationDirectory()
+    master_reservation = os.path.join(
+      reservation_directory, 'master-auth-random-generate')
+    slave_reservation, = [
+      q for q in glob.glob(os.path.join(
+        reservation_directory, '*-auth-random-generate'))
+      if q != master_reservation]
+    slave_reference = os.path.basename(slave_reservation)[
+      :-len('-auth-random-generate')]
+    # a slave without reservation, like a slave added to the cluster
+    os.unlink(slave_reservation)
+
+    # The master partition waits for every slave key download URL, and the
+    # SlapOS Master opens a ticket when an instance stays in error for a
+    # while: each kedifa run needed to publish the URL lengthens that error.
+    self.slap._force_slapos_node_instance_all = True
+    try:
+      self.slap.waitForInstance(0)
+    except SlapOSNodeInstanceError:
+      pass
+    finally:
+      self.slap._force_slapos_node_instance_all = False
+
+    slave_key_id = self.assertKeyId(slave_reservation)
+    slave_kedifa_information = json.loads(self.getReservationSection(
+      'slave-kedifa-information')['slave-kedifa-information'])
+    self.assertEqual(
+      'https://[%s]:%s/%s' % (self.kedifa_ipv6, KEDIFA_PORT, slave_key_id),
+      slave_kedifa_information[slave_reference]['key-download-url'])
+
+    for _ in range(2):
+      self.slap.waitForInstance(self.instance_max_retry)
+    self.waitForKeyDownloadUrl()
+
 
 class TestSlaveBackendResolution(SlaveHttpFrontendTestCase):
   """backend-haproxy does not resolve backend hostnames while it starts.

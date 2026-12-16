@@ -20,6 +20,18 @@ Unreleased
 
 Changes on ``master`` since 1.0.531 (`compare <https://lab.nexedi.com/nexedi/slapos/-/compare/1.0.531...master>`__).
 
+A new slave gets its key URLs one kedifa run earlier
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The kedifa partition reserves the key id of a new slave and publishes the key
+URLs of the slave in the same run. Before, the first run published
+``NotReadyYet`` and only the next run published the real URLs. The
+``slave-key-download-url-ready-promise`` of the master partition and the
+``promise-kedifa-auth-ready`` promise of the kedifa partition now fail for one
+kedifa run less after a slave is added. This makes it less probable that the
+error of the master partition lasts long enough to open a ticket.
+
 A promise reports a failing DNS resolver of the frontend node
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 **[operator]**
