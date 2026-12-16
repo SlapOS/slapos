@@ -51,9 +51,28 @@ SLAPGRID_SUCCESS = 0
 SLAPGRID_PROMISE_FAIL = 2
 SLAPGRID_ALREADY_RUNNING = 10
 
+# wait_timestamp.py <computer_guid> <timeout> <partition>=<timestamp>...
+# slapos console gives the global slap.
+WAIT_TIMESTAMP_SCRIPT = """
+import sys, time
+guid, timeout = sys.argv[1], float(sys.argv[2])
+todo = dict(x.split('=') for x in sys.argv[3:])
+end = time.time() + timeout
+while True:
+    seen = {p.getId(): int(p._parameter_dict.get('timestamp') or 0)
+            for p in slap.registerComputer(guid).getComputerPartitionList()
+            if p.getId() in todo}
+    if all(seen.get(p, 0) >= int(t) for p, t in todo.items()):
+        break
+    if time.time() > end:
+        sys.exit('the master gives %s instead of %s' % (seen, todo))
+    time.sleep(0.5)
+"""
+
 BUILD_TIMEOUT = 4 * 3600
 APPLY_TIMEOUT = 15 * 60
 PROMISE_TIMEOUT = 3 * 60
+FRONTEND_TIMEOUT = 20 * 60
 
 
 def unwrap(parameter_dict):
@@ -88,6 +107,7 @@ def is_processed(exit_code, local_timestamp, timestamp):
   if exit_code == SLAPGRID_SUCCESS:
     return local_timestamp is not None and local_timestamp >= timestamp
   if exit_code == SLAPGRID_PROMISE_FAIL:
+    # Machine.wait_timestamp makes sure that slapgrid saw the request
     return local_timestamp is None or local_timestamp >= timestamp
   return False
 
@@ -234,6 +254,22 @@ class Machine:
     content = self.read_file('%s/%s/.timestamp' % (INSTANCE_ROOT, partition))
     return int(content) if content and content.strip() else None
 
+  def wait_timestamp(self, partition_dict, timeout=300):
+    """wait_timestamp waits until the master gives the timestamps of
+    partition_dict to this machine, with the call that slapgrid uses. This
+    answer is some seconds late after a request. Before, slapgrid processes
+    the previous parameters, or does nothing."""
+    path = '/run/simpleran-e2e-wait-timestamp.py'
+    self.check('printf %%s %s > %s' % (
+      shlex.quote(WAIT_TIMESTAMP_SCRIPT), path))
+    cfg = '/etc/opt/slapos/slapos.cfg'
+    self.check(
+      'get() { sed -n "s/^$1 *= *//p" %s | head -n 1; }; '
+      'slapos console --cfg %s -u "$(get master_url)" -k "$(get key_file)" '
+      '-c "$(get cert_file)" %s %s %s %s' % (
+        cfg, cfg, path, shlex.quote(self.computer_guid), timeout,
+        ' '.join('%s=%s' % i for i in partition_dict.items())), timeout + 60)
+
   def process(self, partition_list, *args):
     """process runs slapos node instance, and returns its exit code and its
     output."""
@@ -251,6 +287,8 @@ class Machine:
 class SimpleranTestCase(e2e.EndToEndTestCase):
 
   required_parameters = ('simpleran_commit', 'ssh_private_key', 'machines')
+  # wait for the monitor frontends of the instances before the tests
+  check_frontend = True
 
   @classmethod
   def setUpClass(cls):
@@ -338,7 +376,35 @@ class SimpleranTestCase(e2e.EndToEndTestCase):
       cls.request_and_apply(stop_list)
     # The software release can change without a change of the parameters. Each
     # test applies its own parameters, and then checks the promises.
-    cls.request_and_apply(request_list, force=True, check_promise=False)
+    result = cls.request_and_apply(request_list, force=True,
+                                   check_promise=False)
+    if cls.check_frontend:
+      for name, connection_dict in result.items():
+        cls.wait_frontend(name, connection_dict)
+
+  @classmethod
+  def wait_frontend(cls, name, connection_dict):
+    """wait_frontend waits until the monitor frontend of an instance works.
+    After an instance goes from stopped to started, its frontends answer 404
+    for some minutes, and the promises that check them fail."""
+    url = connection_dict.get('URL.monitor-base') or \
+      connection_dict.get('monitor-base-url')
+    if not url:
+      return
+    t0 = time.time()
+    while True:
+      try:
+        # the monitor asks for a password
+        status = requests.get(url, timeout=30).status_code
+        if status in (200, 401):
+          break
+      except requests.RequestException as e:
+        status = type(e).__name__
+      if time.time() - t0 > FRONTEND_TIMEOUT:
+        raise TimeoutError('the monitor frontend of %s answers %s' % (
+          name, status))
+      time.sleep(5)
+    cls.logger.info('%s: frontend ready after %d s', name, time.time() - t0)
 
   # ---- SlapOS master ----
 
@@ -414,7 +480,11 @@ class SimpleranTestCase(e2e.EndToEndTestCase):
   @classmethod
   def _send_request(cls, request):
     """_send_request sends a request to the master, and returns the partition
-    and the timestamp of the request."""
+    and the timestamp of the request.
+
+    The answer to the request has the timestamp of the previous request. Thus
+    the timestamp comes from the instance, when it has the parameters and the
+    state of the request."""
     args = {
       'title': request['name'],
       'software_release_uri': request['software_url'],
@@ -424,14 +494,19 @@ class SimpleranTestCase(e2e.EndToEndTestCase):
       'state': request['state'],
       'sla_parameters': {'computer_guid': request['computer_guid']},
     }
-    answer = cls.rpc('slapos.post.v0.software_instance', **args)
+    cls.rpc('slapos.post.v0.software_instance', **args)
     t0 = time.time()
-    while not answer.get('compute_partition_id'):
+    while True:
+      info = cls.get_instance(request['name']) or {}
+      if info.get('compute_partition_id') and \
+          info['state'] == request['state'] and \
+          info['software_release_uri'] == request['software_url'] and \
+          unwrap(info['parameters']) == unwrap(request['parameters']):
+        return info['compute_partition_id'], info['processing_timestamp']
       if time.time() - t0 > 120:
-        raise TimeoutError('%s has no partition' % request['name'])
-      time.sleep(2)
-      answer = cls.get_instance(request['name']) or {}
-    return answer['compute_partition_id'], answer['processing_timestamp']
+        raise TimeoutError('%s: the master does not have the request, or '
+                           'there is no partition' % request['name'])
+      time.sleep(1)
 
   @classmethod
   def _wait_host_timestamp(cls, computer_guid, partition, timestamp):
@@ -510,6 +585,7 @@ class SimpleranTestCase(e2e.EndToEndTestCase):
     While a promise fails, each slapos node instance also starts the services
     that exited: amarisoft-stats exits if it starts before lteenb is ready."""
     guid = machine.computer_guid
+    machine.wait_timestamp(partition_dict)
     if force:
       # with --force, slapgrid keeps the old file after a promise error
       machine.check('rm -f ' + ' '.join(
