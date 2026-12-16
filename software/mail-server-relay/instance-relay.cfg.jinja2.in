@@ -559,6 +559,9 @@ content =
   relay_domains = {{ (mail_domains) | map(attribute='name') | join(',') }}
   transport_maps = texthash:$${internal-postfix-transport:output}
 
+  # Verify cache settings
+  address_verify_negative_cache = no
+
   # Server TLS parameters
   smtpd_tls_chain_files = $${inbound-keystore:bundle-path}
   smtpd_tls_security_level = may
