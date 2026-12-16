@@ -33,7 +33,7 @@ import requests
 import netaddr
 import subprocess
 
-from test import yamlpp_load, assertNoAmarisoftInit, ENB_COM_WS_PORT, VIEW_COM_WS_PORT
+from test import yamlpp_load, assertNoAmarisoftInit, assertExec, ENB_COM_WS_PORT, VIEW_COM_WS_PORT
 
 from slapos.testing.testcase import makeModuleSetUpAndTestCaseClass
 
@@ -572,6 +572,14 @@ class TestCoreNetworkParameters(ORSTestCase):
   @classmethod
   def getInstanceSoftwareType(cls):
     return "core-network"
+
+  # supervisord waits for the end of the program when it stops the service
+  def test_sh_wrapper_exec(self):
+    for name in ('mme', 'ims'):
+      path = glob.glob(os.path.join(
+        self.slap.instance_directory, '*', 'bin', 'as-%s-sh-wrapper' % name))[0]
+      assertExec(self, path, 'lte' + name)
+
   def test_mme_conf(self):
 
     conf = load_yaml_conf(self.slap, 'mme')

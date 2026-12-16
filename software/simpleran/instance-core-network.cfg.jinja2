@@ -139,8 +139,10 @@ inline =
   # Add start date, written atomically to survive a power cut
   date +"%Y%m%d.%T" > ${:start-date}.tmp && sync ${:start-date}.tmp && mv -f ${:start-date}.tmp ${:start-date}
 
-  # Start lte{{ name }}
-  {{ amarisoft[name + '_dir'] }}/lte{{ name }} ${directory:etc}/{{ name }}.cfg 2>&1 >> ${:info-log}
+  # Start lte{{ name }}. exec: supervisord waits for the end of the process that
+  # it started, so this process must be lte{{ name }}. Otherwise the next one can
+  # start before this one releases its ports.
+  exec {{ amarisoft[name + '_dir'] }}/lte{{ name }} ${directory:etc}/{{ name }}.cfg 2>&1 >> ${:info-log}
 
 [as-{{ name }}-service]
 recipe = slapos.recipe.build
