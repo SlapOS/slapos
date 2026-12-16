@@ -1547,6 +1547,9 @@ if options['software'].startswith('software-ors') and sr_type in ['enb', 'gnb', 
     ors_radio(config, publish, shared_list)
 if sr_type in ['enb', 'gnb', 'ue', 'enb-gnb']:
     radio(config, publish, shared_list)
+# The SDR100 boards need the unpatched Amarisoft build
+if sr_type == 'view':
+    options['sdr100'] = "1" if config.get('sdr100', False) else "0"
 
 if sr_type == 'core-network':
     gtp_localhost_addr = '127.0.1.100'

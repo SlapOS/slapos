@@ -57,6 +57,9 @@
     },
     "enable_redcap": {
       "$ref": "cell/nr/input-schema.json#/properties/enable_redcap"
+    },
+    "test_mode": {
+      "$ref": "cell/nr/input-schema.json#/properties/test_mode"
     }
   }
 }

@@ -59,7 +59,50 @@ There are 3 example tests available in end-to-end testing SR:
 - test_health.py
   Request a Monitor instance with published SR and log promises output
 
+The `tests` directory has more tests, for example:
+- test_simpleran_rf.py
+  Measure the radio of two simpleran nodes (A and B) in both directions and write a report (see below)
+
 All tests should be written in Python with a `.py` extension and should have names that start with `test_`.
+
+### test_simpleran_rf.py
+
+Each side (A and B) has an instance of the `enb-gnb` software type and an instance of the `view` software type of
+software/simpleran/software-ors.cfg, on the computer of the side:
+- downlink of A: the enb of A sends the PDSCH test signal (cell parameter `test_mode`), the view of B measures it;
+- uplink of A: the enb of B sends the test signal on the uplink frequency of A, the view of A measures it.
+
+A direction passes if the view locks on the cell and the SNR and the EVM are in the limits. The report
+(`report.html`, `report.json` and a copy of the view reports) goes into a new directory `simpleran-rf-<time>` next to
+the log file (`SLAPOS_E2E_TEST_LOG_FILE`).
+
+`CONFIG` at the top of the test gives the computers, the SDRs, the gains, the cells and the limits. To change it
+without a change of the test, give parameters to the test: if the file of `SLAPOS_E2E_TEST_PARAMETER_FILE` exists,
+its keys replace the keys of `CONFIG`. A value is a string, and the test reads it as JSON.
+
+For a TDD cell, the uplink uses the same cell. For an FDD cell, add `uplink_cell`: a cell with its downlink frequency on
+the uplink frequency of the cell. Without `uplink_cell`, the uplink test is skipped. Example of a value of `cells`:
+```
+[
+  {
+    "name": "nr_n28_fdd",
+    "cell": {"cell_type": "nr", "rf_mode": "fdd", "nr_band": 28, "dl_nr_arfcn": 158000,
+             "bandwidth": 5, "subcarrier_spacing": 15, "pci": 1, "cell_id": "0x01"},
+    "uplink_cell": {"cell_type": "nr", "rf_mode": "fdd", "nr_band": 12, "dl_nr_arfcn": 147000,
+                    "bandwidth": 5, "subcarrier_spacing": 15, "pci": 1, "cell_id": "0x01"}
+  }
+]
+```
+
+Before the test:
+- the software release is supplied on the computers of A and B;
+- the computers of A and B have an Amarisoft license for each program that runs at the same time: the enb of one side
+  and the view of the other side (lteview uses an lteenb or an lteue license). If A and B are on the same computer, this
+  computer needs two licenses;
+- the computers of A and B can get the unpatched Amarisoft build, which supports the SDR100 boards;
+- no other instance uses the SDRs of the test.
+
+The instances stay in the stopped state after the test, for the next run.
 
 Once your test is prepared, you have the option to input a URL and its corresponding md5sum as parameters. This will enable the end-to-end testing instance to automatically detect the test.
 

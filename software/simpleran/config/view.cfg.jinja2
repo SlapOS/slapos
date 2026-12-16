@@ -1,0 +1,72 @@
+{#- lteview configuration to demodulate an LTE or NR cell in PDSCH test mode
+    (enb software type, cell parameter test_mode). #}
+{%- set p = slapparameter_dict %}
+{
+  log_options: "all.level=error,all.max_size=0,phy.level=info",
+  log_filename: "{{ directory.log }}/view.log",
+
+  com_addr: "{{ p.com_url }}",
+  com_auth: {
+    password: "{{ websocket_password }}",
+    unsecure: {{ p.com_unsecure | tojson }},
+  },
+
+  rf_driver: {
+    name: "sdr",
+    args: "dev0=/dev/sdr{{ p.sdr_dev }}",
+{%- if p.gps_sync %}
+    sync: "gps",
+{%- endif %}
+{%- if p.rx_antenna %}
+    rx_antenna: "{{ p.rx_antenna }}",
+{%- endif %}
+  },
+  rx_gain: {{ p.rx_gain }},
+
+  type: "{{ p.type }}",
+{%- if p.sample_rate %}
+  sample_rate: {{ p.sample_rate }},
+{%- endif %}
+  freq: {{ p.freq }},
+  bandwidth: {{ p.bandwidth }},
+  n_antenna_rx: {{ p.n_antenna_rx }},
+  single_antenna_demod: true,
+{%- if p.type == 'lte' %}
+  duplex_mode: "{{ p.duplex_mode }}",
+{%-   if p.duplex_mode == 'TDD' %}
+  uldl_config: {{ p.uldl_config }},
+  sp_config: {{ p.sp_config }},
+{%-   endif %}
+
+  p_a: {{ p.p_a }},
+  p_b: {{ p.p_b }},
+  prb_range: {{ p.prb_range | tojson }},
+  trans_mode: 1,
+  tb_decode: false,
+  codeword: [ {
+    mod: "64QAM",
+  } ],
+{%- else %}
+  subcarrier_spacing: {{ p.subcarrier_spacing }},
+  ssb_nr_arfcn: {{ p.ssb_nr_arfcn }},
+  ssb_subcarrier_spacing: {{ p.ssb_subcarrier_spacing }},
+  ssb_pos_bitmap: "{{ p.ssb_pos_bitmap }}",
+  ssb_case_c: {{ p.ssb_case_c | tojson }},
+  ssb_period: {{ p.ssb_period }},
+  show_sss: false,
+
+  prb_range: {{ p.prb_range | tojson }},
+  dmrs_type_a_pos: {{ p.dmrs_type_a_pos }},
+  start_symb: {{ p.start_symb }},
+  dmrs_add_pos: 1,
+  dmrs_config_type: 1,
+  dmrs_len: 1,
+  n_dmrs_cdm_groups: 1,
+  dmrs_ports: [ 0 ],
+  n_layer: 1,
+  tb_decode: false,
+  codeword: [ {
+    mod: "256QAM",
+  } ],
+{%- endif %}
+}

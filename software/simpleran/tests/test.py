@@ -27,6 +27,7 @@
 #
 # - enb     (see TestENB_*)
 # - uesim   (see TestUEsim_*)
+# - view    (see TestView, TestViewLTE)
 #
 # Currently there is no tests for core-network, because for core-network
 # there is no difference in between generic and ORS modes and core-network is
@@ -35,7 +36,12 @@
 
 import os
 import json
+import socket
 import io
+import math
+import struct
+import subprocess
+import urllib.parse
 import yaml
 import pcpp
 import xmltodict
@@ -43,9 +49,29 @@ import xmltodict
 import sys
 sys.path.insert(0, '../ru')
 import xbuildout
+sys.path.insert(0, '..')
+import testmode
 
 import unittest
 from slapos.testing.testcase import makeModuleSetUpAndTestCaseClass
+
+# free_port returns a TCP port that is free now on addr. The mocks of the
+# tests serve their remote API on such a port: a fixed port, as the default
+# 9001 of the enb, can be in use on the test node by a real lteenb, by a real
+# lteview or by the mock of another test run. The statistics then come from
+# the wrong service, and promises such as rx-saturated fail.
+def free_port(addr='127.0.1.2'):
+  s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+  try:
+    s.bind((addr, 0))
+    return s.getsockname()[1]
+  finally:
+    s.close()
+
+# remote API ports of the enb and view tests
+ENB_COM_WS_PORT  = free_port()
+VIEW_COM_WS_PORT = free_port()
+
 
 setUpModule, _AmariTestCase = makeModuleSetUpAndTestCaseClass(
     os.path.abspath(
@@ -314,8 +340,7 @@ class ENBTestCase4(RFTestCase4):
     return {'_': json.dumps({
         'testing':      True,
         'lte_mock':      True,
-        # a real lteenb on the test node can use the default com_ws_port 9001
-        'com_ws_port':  9101,
+        'com_ws_port':  ENB_COM_WS_PORT,
         'enb_id':       '0x17',
         'gnb_id':       '0x23',
         'gnb_id_bits':  30,
@@ -697,6 +722,376 @@ class UEsimTestCase4(RFTestCase4):
 class TestUEsim_SDR4        (UEsimTestCase4, SDR4):         pass
 class TestUEsim_Sunwave4    (UEsimTestCase4, Sunwave4):     pass
 # class TestUEsim_RUMultiType4(UEsimTestCase4, RUMultiType4): pass
+
+
+# ---- eNB test mode ----
+
+# TestENB_TestMode verifies that an NR cell with test_mode enabled sends the
+# PDSCH test signal on all RBs of the carrier.
+class TestENB_TestMode(AmariTestCase):
+  @classmethod
+  def getInstanceSoftwareType(cls):
+    return "enb"
+
+  @classmethod
+  def getInstanceParameterDict(cls):
+    # the enb parameters of ENBTestCase4: core network, PLMN and identities
+    return ENBTestCase4.getInstanceParameterDict()
+
+  @classmethod
+  def requestAllShared(cls, imain):
+    cls.requestShared(imain, 'RU1', {
+        'ru_type':      'sdr',
+        'ru_link_type': 'sdr',
+        'sdr_dev_list': [0],
+        'n_antenna_dl': 1,
+        'n_antenna_ul': 1,
+        'tx_gain':      50,
+        'rx_gain':      20,
+        'txrx_active':  'ACTIVE',
+    })
+    cls.requestShared(imain, 'RU1.CELL',
+        {'ru': {'ru_type': 'ru_ref', 'ru_ref': cls.ref('RU1')}} |
+        CENB(1, 0x11) | FDD | NR(300300,74) | BW(15) |
+        {'test_mode': {'enabled': True}})
+
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    cls.enb_cfg = yamlpp_load(cls.ipath('etc/enb.cfg'))
+
+  def test_enb_cfg_test_mode(t):
+    assertMatch(t, t.enb_cfg['nr_cell_list'], [
+      dict(
+        dl_nr_arfcn=300300,  band=74,  bandwidth=15,
+        test_mode=dict(type='pdsch', random_data=False, rnti=256),
+        pdsch=dict(fixed_rb_alloc=True, rb_start=0, l_crb=79, mcs=28,
+                   mcs_table='qam256',
+                   start_symb=2),
+      ),
+    ])
+
+  # the enb publishes the request parameters of the view software type for
+  # the cell in test mode. They match the defaults of TestView.
+  def test_published_view_parameters(t):
+    conn = json.loads(t.computer_partition.getConnectionParameterDict()['_'])
+    view = json.loads(conn['TEST-MODE.view-parameters'])[t.ref('RU1.CELL')]
+    assertMatch(t, view, dict(
+      nr_band=74,  dl_nr_arfcn=300300,  ssb_nr_arfcn=299790,
+      bandwidth=15,  subcarrier_spacing=15,
+      dmrs_type_a_pos=2,  start_symb=2,
+      prb_range=[0, 39, 40, 39],
+    ))
+
+
+# TestENB_TestModeLTE verifies that an LTE cell with test_mode enabled sends
+# the PDSCH test signal with the MCS of E-TM3.1.
+class TestENB_TestModeLTE(TestENB_TestMode):
+  @classmethod
+  def requestAllShared(cls, imain):
+    cls.requestShared(imain, 'RU1', {
+        'ru_type':      'sdr',
+        'ru_link_type': 'sdr',
+        'sdr_dev_list': [0],
+        'n_antenna_dl': 1,
+        'n_antenna_ul': 1,
+        'tx_gain':      50,
+        'rx_gain':      20,
+        'txrx_active':  'ACTIVE',
+    })
+    cls.requestShared(imain, 'RU1.CELL',
+        {'ru': {'ru_type': 'ru_ref', 'ru_ref': cls.ref('RU1')}} |
+        CENB(1, 0x11) | TAC(0x101) | FDD | LTE(100) | BW(5) |
+        {'test_mode': {'enabled': True}})
+
+  def test_enb_cfg_test_mode(t):
+    assertMatch(t, t.enb_cfg['cell_list'], [
+      dict(
+        dl_earfcn=100,  n_rb_dl=25,  pdsch_mcs=25,  dl_256qam=False,
+        test_mode=dict(type='pdsch', pdsch_retx=False, rnti=256),
+      ),
+    ])
+
+  def test_published_view_parameters(t):
+    conn = json.loads(t.computer_partition.getConnectionParameterDict()['_'])
+    view = json.loads(conn['TEST-MODE.view-parameters'])[t.ref('RU1.CELL')]
+    r = [0, 12]
+    t.assertEqual(view, dict(
+      dl_earfcn=100,  bandwidth=5,
+      prb_range=[r, r, r, r, r, [], r, r, r, r],
+    ))
+
+
+# ---- view ----
+
+# TestView verifies the lteview configuration of the view software type.
+# lteview of a cell in test mode on n74, 15 MHz: the defaults follow the
+# defaults of the NR cell (see test_enb_cfg_cell for ssb_nr_arfcn).
+class TestView(AmariTestCase):
+  @classmethod
+  def getInstanceSoftwareType(cls):
+    return "view"
+
+  @classmethod
+  def getInstanceParameterDict(cls):
+    return {'_': json.dumps({
+        'testing':            True,
+        'lte_mock':           True,
+        'websocket_url_ipv6': False,
+        'com_ws_port':        VIEW_COM_WS_PORT,
+        'nr_band':            74,
+        'dl_nr_arfcn':        300300,
+        'bandwidth':          15,
+        'sdr_dev':            2,
+        'rx_gain':            40,
+        'sample_rate':        30.72,
+    })}
+
+  @classmethod
+  def requestAllShared(cls, imain):
+    pass
+
+  @classmethod
+  def setUpClass(cls):
+    super().setUpClass()
+    cls.view_cfg = yamlpp_load(cls.ipath('var/view.cfg'))
+
+  def test_view_cfg(t):
+    assertMatch(t, t.view_cfg, dict(
+      com_addr='127.0.1.2:%d' % VIEW_COM_WS_PORT,
+      rf_driver=dict(name='sdr', args='dev0=/dev/sdr2'),
+      rx_gain=40,
+      type='nr',
+      sample_rate=30.72,
+      freq=1501.5,
+      subcarrier_spacing=15,
+      bandwidth=15,
+      ssb_nr_arfcn=299790,
+      ssb_subcarrier_spacing=15,
+      ssb_pos_bitmap='1000',
+      ssb_case_c=False,
+      ssb_period=20,
+      n_antenna_rx=1,
+      prb_range=[0, 39, 40, 39],
+      dmrs_type_a_pos=2,
+      start_symb=2,
+    ))
+
+  def test_view_published(t):
+    conn = json.loads(t.computer_partition.getConnectionParameterDict()['_'])
+    assertMatch(t, conn, {
+      'websocket-url':  'ws://127.0.1.2:%d' % VIEW_COM_WS_PORT,
+      'cell-type':      'nr',
+      'frequency-mhz':  '1501.5',
+      'ssb-nr-arfcn':   '299790',
+      'prb-range':      [0, 39, 40, 39],
+    })
+
+
+  # view-measure computes the ACLR of an IQ file: tones inside the carrier
+  # give a high ACLR on the 4 adjacent channels. It writes the HTML report
+  # from saved data.
+  def test_view_measure(t):
+    conn = json.loads(t.computer_partition.getConnectionParameterDict()['_'])
+    t.assertTrue(conn['measure-log'].endswith('/var/log/view-measure.json.log'))
+    # report-url gives the monitor user and password, as monitor-setup-url
+    url = urllib.parse.urlsplit(conn['report-url'])
+    t.assertEqual(url.username, 'admin')
+    t.assertTrue(url.password)
+    t.assertTrue(url.path.endswith('/private/log/view-report.html'))
+    # websocket frontend, as the enb and ue software types: nginx if the
+    # frontend domain is an IPv6 address (test node), else the frontend
+    if str(conn['websocket-port']) == '6080':
+      t.assertIn(':', str(conn['websocket-hostname']))
+    else:
+      t.assertTrue(str(conn['websocket-hostname']).endswith('/websocket'))
+
+    rate = 122.88e6
+    iq = []
+    for n in range(8 * 2048):
+      i = q = 0
+      for k, f in enumerate((-1.5e6, -0.5e6, 0.7e6, 1.9e6)):
+        i += math.cos(2 * math.pi * f * n / rate + k)
+        q += math.sin(2 * math.pi * f * n / rate + k)
+      iq += [i / 8, q / 8]
+    tmp = os.path.join(t.computer_partition_root_path, 'tmp')
+    path = os.path.join(tmp, 'aclr-test.bin')
+    with open(path, 'wb') as f:
+      f.write(struct.pack('<%df' % len(iq), *iq))
+    out = json.loads(subprocess.check_output(
+      [conn['measure-command'], '--iq', path, '--rate', str(rate / 1e6)]))
+    t.assertEqual(sorted(out['aclr_db']), ['+1BW', '+2BW', '-1BW', '-2BW'])
+    for v in out['aclr_db'].values():
+      t.assertGreater(v, 50)
+
+    record = {'time': '2026-01-01T00:00:00+00:00', 'cell_type': 'nr',
+              'frequency_mhz': 780.0, 'channel_bandwidth_mhz': 5, 'locked': True,
+              'pci': 6, 'snr_db': 42.0, 'mer_db': 30.5, 'evm_pct': 2.99,
+              'sample_rate_mhz': 30.72, 'rx_rms_dbfs': -35.0,
+              'aclr_db': {'-2BW': 48.0, '-1BW': 35.0, '+1BW': 37.0, '+2BW': 48.5}}
+    data = os.path.join(tmp, 'report-test.json')
+    with open(data, 'w') as f:
+      json.dump({'record': record,
+                 'qam': [math.cos(k) for k in range(400)],
+                 'spectrum': [-100 + 40 * (abs(k - 512) < 75) for k in range(1024)],
+                 'history': [record, {'time': record['time'], 'locked': False}]}, f)
+    report = subprocess.check_output(
+      [conn['measure-command'], '--render-report', data]).decode().strip()
+    t.assertEqual(report, os.path.join(
+      t.computer_partition_root_path, 'var', 'log', 'view-report.html'))
+    with open(report) as f:
+      html = f.read()
+    t.assertEqual(html.count('<svg'), 4)
+    t.assertIn('30.5 dB', html)
+    t.assertIn('2, 1 locked', html)
+
+  # The SDR100 boards need the unpatched Amarisoft build: the sdr100
+  # parameter gives the SDR100 argument of download-amarisoft
+  sdr100 = '0'
+
+  def test_view_download_amarisoft_sdr100(t):
+    with open(t.ipath('etc/run/download-amarisoft')) as f:
+      args = f.read().split()
+    t.assertEqual(args[-3:], [t.sdr100, 'view', '"$@"'])
+
+  # lte_mock: the view wrapper does not run the Amarisoft init scripts
+  def test_view_sh_wrapper_mock(t):
+    assertNoAmarisoftInit(t, t.ipath('bin/lte-view-sh-wrapper'))
+
+  # view-measure measures the cell through the remote API of the lteview
+  # mock, which is locked on the cell
+  def test_view_measure_mock(t):
+    conn = json.loads(t.computer_partition.getConnectionParameterDict()['_'])
+    record = json.loads(subprocess.check_output([conn['measure-command']]))
+    t.assertTrue(record['locked'], record)
+    t.assertEqual(record['pci'], 1)
+    t.assertGreater(record['mer_db'], 0)
+    t.assertEqual(record['sample_rate_mhz'], 30.72)
+    t.assertEqual(sorted(record['aclr_db']), ['+1BW', '+2BW', '-1BW', '-2BW'])
+
+
+# TestViewLTE verifies the lteview configuration for an LTE cell in test mode
+# on band 1, 5 MHz.
+class TestViewLTE(TestView):
+  @classmethod
+  def getInstanceParameterDict(cls):
+    return {'_': json.dumps({
+        'testing':            True,
+        'lte_mock':           True,
+        'websocket_url_ipv6': False,
+        'com_ws_port':        VIEW_COM_WS_PORT,
+        'dl_earfcn':          100,
+        'bandwidth':          5,
+        'sdr_dev':            2,
+        'sdr100':             True,
+        'rx_gain':            40,
+        'sample_rate':        30.72,
+    })}
+
+  sdr100 = '1'
+
+  def test_view_cfg(t):
+    r = [0, 12]
+    assertMatch(t, t.view_cfg, dict(
+      com_addr='127.0.1.2:%d' % VIEW_COM_WS_PORT,
+      rf_driver=dict(name='sdr', args='dev0=/dev/sdr2'),
+      rx_gain=40,
+      type='lte',
+      sample_rate=30.72,
+      freq=2120.0,
+      bandwidth=5,
+      duplex_mode='FDD',
+      n_antenna_rx=1,
+      p_a=0,
+      p_b=0,
+      prb_range=[r, r, r, r, r, [], r, r, r, r],
+      trans_mode=1,
+    ))
+
+  def test_view_published(t):
+    conn = json.loads(t.computer_partition.getConnectionParameterDict()['_'])
+    assertMatch(t, conn, {
+      'websocket-url':  'ws://127.0.1.2:%d' % VIEW_COM_WS_PORT,
+      'cell-type':      'lte',
+      'frequency-mhz':  '2120.0',
+    })
+
+
+# TestTestMode verifies the view parameters that testmode.py computes for
+# the cells in test mode, for FDD and TDD cells.
+class TestTestMode(unittest.TestCase):
+  def test_nr_prb_range(t):
+    # the RBs with the DC subcarrier are not demodulated
+    t.assertEqual(testmode.nr_prb_range(25),  [0, 12, 13, 12])
+    t.assertEqual(testmode.nr_prb_range(106), [0, 52, 54, 52])
+
+  def test_nr_tdd_slots(t):
+    t.assertEqual(testmode.nr_tdd_slots(
+      'DDDDDDDSUU (5ms,   7DL/2UL), S-slot=6DL:4GP:4UL, default', 30),
+      'DDDDDDDSUU' * 2)
+    t.assertEqual(testmode.nr_tdd_slots(
+      'DDDSU      (2.5ms, 2DL/2UL), S-slot=6DL:4GP:4UL, reduced latency, balanced downlink and uplink', 30),
+      'DDDSU' * 4)
+    t.assertEqual(testmode.nr_tdd_slots({
+      'pattern1': dict(period=5, dl_slots=3, dl_symbols=6, ul_slots=6, ul_symbols=4),
+    }, 30), 'DDDSUUUUUU' * 2)
+    t.assertEqual(testmode.nr_tdd_slots({
+      'pattern1': dict(period=2.5, dl_slots=3, dl_symbols=6, ul_slots=1, ul_symbols=4),
+      'pattern2': dict(period=2.5, dl_slots=2, dl_symbols=0, ul_slots=2, ul_symbols=0),
+    }, 30), 'DDDSUDDSUU' * 2)
+
+  def test_view_parameters_nr_tdd(t):
+    view = testmode.view_parameters(dict(
+      cell_type='nr', rf_mode='tdd', nr_band=78, dl_nr_arfcn=632628,
+      ssb_nr_arfcn=632544, ssb_pos_bitmap='10000000',
+      bandwidth=20, subcarrier_spacing=30,
+      tdd_ul_dl_config='DDDSUUDDDD (5ms,   7DL/2UL), S-slot=6DL:4GP:4UL, same ratios as default'))
+    d = [0, 25, 26, 25]
+    t.assertEqual(view, dict(
+      nr_band=78, dl_nr_arfcn=632628, ssb_nr_arfcn=632544,
+      ssb_pos_bitmap='10000000', ssb_period=20,
+      bandwidth=20, subcarrier_spacing=30,
+      dmrs_type_a_pos=2, start_symb=2,
+      prb_range=[d, d, d, [], [], [], d, d, d, d] * 2,
+    ))
+
+  def test_view_parameters_lte_tdd(t):
+    view = testmode.view_parameters(dict(
+      cell_type='lte', rf_mode='tdd', dl_earfcn=38050, bandwidth=20,
+      tdd_ul_dl_config='[Configuration 2] DSUDDDSUDD (5ms,  6DL/2UL), S-slot=10DL:2GP:2UL, default'))
+    r = [0, 50]
+    # D subframes, except subframe 5 (SIB1)
+    t.assertEqual(view, dict(
+      dl_earfcn=38050, bandwidth=20, uldl_config=2, sp_config=7,
+      prb_range=[r, [], [], r, r, [], [], [], r, r],
+    ))
+
+  def test_report_url(t):
+    t.assertEqual(testmode.report_url(
+      'https://[2001:db8::1]:8035/', 'admin', 'p@ss/word'),
+      'https://admin:p%40ss%2Fword@[2001:db8::1]:8035/private/log/view-report.html')
+
+  # an NR cell with ssb_nr_arfcn gives this SSB to the view. Without
+  # ssb_nr_arfcn, view_parameters computes the SSB with xlte, as
+  # slaplte.jinja2: the python of the tests does not have xlte, thus
+  # TestENB_TestMode verifies this case in the instance.
+  def test_view_parameters_ssb(t):
+    nr = dict(cell_kind='enb', cell_type='nr', rf_mode='fdd', nr_band=28,
+              dl_nr_arfcn=156000, bandwidth=5, subcarrier_spacing=15,
+              ssb_pos_bitmap='1000', ssb_nr_arfcn=156100,
+              test_mode={'enabled': True})
+    view = testmode.view_parameter_dict({'CELL_a': {'_': nr}})
+    t.assertEqual(view['CELL_a']['ssb_nr_arfcn'], 156100)
+
+  def test_view_parameter_dict(t):
+    cell = dict(cell_kind='enb', cell_type='lte', rf_mode='fdd',
+                dl_earfcn=100, bandwidth=5)
+    icell_dict = {
+      'CELL_a': {'_': dict(cell, test_mode={'enabled': True})},
+      'CELL_b': {'_': cell},
+      'CELL_c': {'_': dict(cell, cell_kind='ue', test_mode={'enabled': True})},
+    }
+    t.assertEqual(list(testmode.view_parameter_dict(icell_dict)), ['CELL_a'])
 
 
 # ---- misc ----
