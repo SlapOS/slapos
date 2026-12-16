@@ -203,8 +203,10 @@ inline =
   # Add start date, written atomically to survive a power cut
   date +"%Y%m%d.%T" > ${:start-date}.tmp && sync ${:start-date}.tmp && mv -f ${:start-date}.tmp ${:start-date}
 
-  # Start lteenb
-  {{ amarisoft['enb_dir'] }}/lteenb ${directory:etc}/enb.cfg 2>&1 >> ${:info-log}
+  # Start lteenb. exec: supervisord waits for the end of the process that it
+  # started, so this process must be lteenb. Otherwise the next lteenb can start
+  # before this one releases its ports and its SDR devices.
+  exec {{ amarisoft['enb_dir'] }}/lteenb ${directory:etc}/enb.cfg 2>&1 >> ${:info-log}
 
 [enb-service]
 recipe = slapos.recipe.build

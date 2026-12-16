@@ -513,6 +513,12 @@ class ENBTestCase4(RFTestCase4):
   def test_enb_sh_wrapper_mock(t):
     assertNoAmarisoftInit(t, t.ipath('bin/enb-sh-wrapper'))
 
+  # supervisord waits for the end of lteenb when it stops the service
+  def test_enb_sh_wrapper_exec(t):
+    with open(t.ipath('bin/enb-sh-wrapper')) as f:
+      last_line = f.read().strip().splitlines()[-1]
+    t.assertRegex(last_line, r'^exec \S+/lteenb ')
+
 
 # ---- RU mixins to be used with RFTestCase4 ----
 
