@@ -7,28 +7,34 @@
       "additionalProperties": false,
       "properties": {
         "cluster": {
+          "title": "Cluster Name",
           "description": "Cluster unique identifier. Your last line of defense against mixing up NEO clusters and corrupting your data. Choose a unique value for each of your cluster. Space not allowed.",
           "type": "string"
         },
         "partitions": {
+          "title": "Partitions",
           "description": "Number of partitions. You cannot change this value once you created a cluster.",
           "default": 12,
           "type": "integer"
         },
         "replicas": {
+          "title": "Replicas",
           "description": "Number of replicates.",
           "default": 0,
           "type": "integer"
         },
         "upstream-cluster": {
+          "title": "Upstream Cluster",
           "description": "Identifier of the cluster to backup.",
           "type": "string"
         },
         "upstream-masters": {
+          "title": "Upstream Masters",
           "description": "Master nodes in the cluster to backup.",
           "type": "string"
         },
         "reflink": {
+          "title": "Reflink",
           "description": "Track references between OIDs of an external ZODB.",
           "additionalProperties": false,
           "required": [
@@ -36,37 +42,48 @@
           ],
           "properties": {
             "zurl": {
+              "title": "ZODB URL",
               "description": "ZODB to track.",
               "type": "string"
             },
             "_ca": {
+              "title": "CA Certificate",
+              "description": "PEM-encoded CA certificate to connect to the ZODB to track.",
               "textarea": true,
               "type": "string"
             },
             "_cert": {
+              "title": "Certificate",
+              "description": "PEM-encoded certificate to connect to the ZODB to track.",
               "textarea": true,
               "type": "string"
             },
             "_key": {
+              "title": "Private Key",
+              "description": "PEM-encoded private key to connect to the ZODB to track.",
               "textarea": true,
               "type": "string"
             },
             "max-txn-size": {
+              "title": "Maximum Transaction Size",
               "description": "Maximum number of OIDs to delete per transaction.",
               "default": 2097151,
               "type": "integer"
             },
             "commit-interval": {
+              "title": "Commit Interval",
               "description": "Commit every SECONDS of work.",
               "default": 10,
               "type": "integer"
             },
             "period": {
+              "title": "Period",
               "description": "Age of the historical revision at which a GC is performed (this can be seen as a grace period). See --period option.",
               "default": 86400,
               "type": "integer"
             },
             "no-gc": {
+              "title": "No Garbage Collection",
               "description": "Only track references.",
               "default": false,
               "type": "boolean"
@@ -75,9 +92,11 @@
           "type": "object"
         },
         "monitor": {
+          "title": "Monitoring",
           "description": "Parameters for monitoring.",
           "properties": {
             "backup": {
+              "title": "Backup Clusters",
               "description": "List of cluster names that are expected to backup this cluster.",
               "type": "array",
               "items": {
@@ -86,14 +105,57 @@
               "uniqueItems": true
             },
             "periodicity": {
+              "title": "Health Check Periodicity (minutes)",
               "description": "Periodicity in minutes at which the cluster health is checked.",
               "default": 10,
               "type": "number"
+            },
+            "bang-on-problem": {
+              "title": "Bang on Problem",
+              "description": "Bang the instance when the health check of the cluster reports a problem.",
+              "default": true,
+              "type": "boolean"
+            },
+            "monitor-maxlag": {
+              "title": "Maximum Backup Lag (seconds)",
+              "description": "Warn if a backup cluster is late by more than this number of seconds at replicating this cluster.",
+              "type": "number"
+            },
+            "monitor-email": {
+              "title": "Notification Emails",
+              "description": "Email addresses that receive the notifications of the admin node.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "uniqueItems": true
+            },
+            "reflink-maxlag": {
+              "title": "Maximum Reflink Lag (seconds)",
+              "description": "Warn if a reflink process is late by more than this number of seconds at tracking this cluster.",
+              "type": "number"
+            },
+            "smtp": {
+              "title": "SMTP Server",
+              "description": "SMTP server for email notifications, as HOST[:PORT].",
+              "type": "string"
+            },
+            "smtp-tls": {
+              "title": "SMTP STARTTLS",
+              "description": "Use STARTTLS to connect to the SMTP server.",
+              "default": false,
+              "type": "boolean"
+            },
+            "smtp-auth": {
+              "title": "SMTP Credentials",
+              "description": "SMTP credentials, as USER:PASS.",
+              "type": "string"
             }
           },
           "type": "object"
         },
         "sla-dict": {
+          "title": "SLA per Node",
           "description": "[NEO SR only] Where to request instances. Each key is a query string for criterions (e.g. \"computer_guid=foo\"), and each value is a list of partition references ('node-0', 'node-1', ...). The prefix 'node-' is mandatory and the number must start from 0. The total number of nodes here must be equal to the length of node-list. A node can be removed by requesting it without any admin, master and storage.",
           "additionalProperties": {
             "type": "array",
@@ -105,74 +167,93 @@
           "type": "object"
         },
         "ssl": {
+          "title": "SSL",
           "description": "Enable SSL. All nodes look for 3 files in ~/etc: ca.crt, neo.crt, neo.key. Waiting that SlapOS provides a way to manage certificates, the user must deploy them manually, or use the temporary _ca/_cert/_key parameters.",
           "default": true,
           "type": "boolean"
         },
         "_ca": {
+          "title": "CA Certificate",
+          "description": "PEM-encoded certificate of the CA. Each node writes it to ~/etc/ca.crt.",
           "textarea": true,
           "type": "string"
         },
         "_cert": {
+          "title": "Certificate",
+          "description": "PEM-encoded certificate of the nodes, signed by the CA. Each node writes it to ~/etc/neo.crt.",
           "textarea": true,
           "type": "string"
         },
         "_key": {
+          "title": "Private Key",
+          "description": "PEM-encoded private key of the certificate. Each node writes it to ~/etc/neo.key.",
           "textarea": true,
           "type": "string"
         },
         "node-count": {
+          "title": "Node Count",
           "description": "Number of nodes to deploy.",
           "default": 1,
           "type": "integer"
         },
         "node": {
+          "title": "Node",
           "description": "Default node parameters.",
           "default": {},
           "additionalProperties": false,
           "properties": {
             "admin": {
+              "title": "Admin Port",
               "description": "Admin port, 0 to disable. Default to 2050 if the node has a master, 0 otherwise.",
               "type": "integer"
             },
             "master": {
+              "title": "Master Port",
               "description": "Master port, 0 to disable.",
               "default": 2051,
               "type": "integer"
             },
             "monitor": {
+              "title": "Monitor Port",
               "description": "Monitor port, 0 to disable. Unless explicitly set by a node, the first one with an admin gets a monitor at port 2052.",
               "type": "integer"
             },
             "storage-count": {
+              "title": "Storage Count",
               "description": "Number of storage nodes to deploy. One master and one admin node is deployed with each storage. 0 to disable.",
               "default": 1,
               "type": "integer"
             },
             "data-deduplication": {
+              "title": "Data Deduplication",
               "description": "Set the --dedup option for storage nodes.",
               "default": false,
               "type": "boolean"
             },
             "disable-drop-partitions": {
+              "title": "Disable Drop Partitions",
               "description": "Set the --disable-drop-partitions option for storage nodes.",
               "default": false,
               "type": "boolean"
             },
             "disable-pack": {
+              "title": "Disable Pack",
               "description": "Set the --disable-pack option for storage nodes.",
               "default": false,
               "type": "boolean"
             },
             "private-tmpfs": {
+              "title": "Private tmpfs",
               "description": "Size of private tmpfs mount to store the database. See filesystems/tmpfs.txt in Linux documentation. Use only for testing.",
               "type": "string"
             },
             "test-binding-list": {
+              "title": "Test Binding List",
               "description": "List of bindings to test when running the test suite.",
               "type": "array"
             },
             "storage-type": {
+              "title": "Storage Type",
               "description": "Storage type. Required when several types are configured and you select which one to use via 'node!' parameter. Defaults to whatever is configured ('sqlite' or 'mysql'), else MySQL if available, else SQLite. SQLite is recommended for a reflink DB.",
               "enum": [
                 "MySQL",
@@ -181,14 +262,17 @@
               "type": "string"
             },
             "sqlite": {
+              "title": "SQLite",
               "description": "Storage backend configuration.",
               "properties": {
                 "relaxed-writes": {
+                  "title": "Relaxed Writes",
                   "description": "When enabled, sets synchronous = OFF and journal_mode = MEMORY - RTFM, those options are dangerous.",
                   "default": false,
                   "type": "boolean"
                 },
                 "cksumvfs": {
+                  "title": "Checksum VFS",
                   "description": "See https://www.sqlite.org/cksumvfs.html. It can be safely disabled if the underlying storage layer is already checksumming, e.g. Btrfs (on this FS, you should also set journal_mode=TRUNCATE).",
                   "default": 1,
                   "type": "integer",
@@ -208,9 +292,11 @@
               "type": "object"
             },
             "mysql": {
+              "title": "MariaDB",
               "description": "MariaDB server configuration.",
               "properties": {
                 "relaxed-writes": {
+                  "title": "Relaxed Writes",
                   "description": "When enabled, sets innodb_flush_log_at_trx_commit = 0, innodb_flush_method = nosync, innodb_doublewrite = 0 and sync_frm = 0 - RTFM, those options are dangerous.",
                   "default": false,
                   "type": "boolean"
@@ -226,6 +312,7 @@
               "type": "object"
             },
             "engine": {
+              "title": "Storage Engine",
               "description": "[MySQL only] For NEO, this is a creation-time parameter and it defaults to NEO's default. For mysqld, this sets plugins to load and it defaults to load all.",
               "enum": [
                 "InnoDB",
@@ -237,6 +324,7 @@
           "type": "object"
         },
         "node!": {
+          "title": "Node Overrides",
           "description": "Node parameters are overridden by the value of the first item whose partition reference matches against the pattern.",
           "items": {
             "prefixItems": [
