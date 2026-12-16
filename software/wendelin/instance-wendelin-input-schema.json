@@ -533,6 +533,15 @@
                 "description": "For external NEO. Pass false if you want to disable SSL or pass custom values for ca/cert/key.",
                 "default": true,
                 "type": "boolean"
+              },
+              "compress": {
+                "title": "Compression",
+                "description": "For NEO: true, false, or a compression algorithm such as 'zlib' or 'zlib=9'. The client stores a record uncompressed if compression does not make it smaller.",
+                "default": true,
+                "type": [
+                  "boolean",
+                  "string"
+                ]
               }
             },
             "patternProperties": {
@@ -592,6 +601,7 @@
                 {
                   "description": "Override value (parameter for matching nodes).",
                   "type": [
+                    "boolean",
                     "integer",
                     "string"
                   ]
@@ -604,6 +614,7 @@
         },
         "additionalProperties": {
           "type": [
+            "boolean",
             "integer",
             "string"
           ]
