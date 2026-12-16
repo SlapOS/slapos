@@ -73,7 +73,31 @@ The `tests` directory has more tests, for example:
 
 All tests should be written in Python with a `.py` extension and should have names that start with `test_`.
 
-### test_simpleran_rf.py
+### Simpleran tests: test_ors.py, test_ors_hardware.py and test_simpleran_rf.py
+
+These tests use `simpleran_e2e.py`, which the software release installs next to the tests. A test does not wait for the
+cron of the test machines: it sends a request, and then runs `slapos node instance` on the machine with SSH.
+
+Parameters of each of these tests, in `parameter_list`:
+
+- `simpleran_commit`: full hash of the commit to test. It must be in the git remote `local` of `/opt/slapos-sr`, on each
+  machine.
+- `ssh_private_key`: Ed25519 private key to connect as root to the machines
+- `machines`: JSON list of the machines, `[{"computer_guid": "COMP-XXX", "ssh_ip": "<ip>", "ssh_host_key": "ssh-ed25519 <key>"}]`
+
+What a test does to each machine:
+
+1. It stops cron. A systemd timer starts cron again after 8 hours if the test is killed.
+2. It checks out `simpleran_commit` in `/opt/slapos-sr` and builds the software releases of the test. `/opt/slapos-sr`
+   stays on this commit, without a branch. The test fails if a tracked file of `/opt/slapos-sr` has changes.
+3. It stops the other simpleran instances of the machine. They stay stopped after the test.
+4. It starts the instances of the test. Then each request is processed at once, and the promises of the instance must
+   pass.
+5. It starts cron again.
+
+Two of these tests must not run at the same time on the same machine.
+
+#### test_simpleran_rf.py
 
 Each side (A and B) has an instance of the `enb-gnb` software type and an instance of the `view` software type of
 software/simpleran/software-ors.cfg, on the computer of the side:
@@ -108,7 +132,7 @@ Before the test:
   and the view of the other side (lteview uses an lteenb or an lteue license). If A and B are on the same computer, this
   computer needs two licenses;
 - the computers of A and B can get the unpatched Amarisoft build, which supports the SDR100 boards;
-- no other instance uses the SDRs of the test.
+- no program other than simpleran instances uses the SDRs of the test.
 
 The instances stay in the stopped state after the test, for the next run.
 
@@ -162,4 +186,4 @@ Q1. What is the difference between `slapos-sr-testing` and `end-to-end-testing`?
 
 - end-to-end-testing requests SRs on the actual master, in real compute nodes (COMP-XXX). To do this it needs a slapos certificate which is passed as instance parameter to end-to-end-testing instance in the test suite.
 
-So unlike slapos-sr-testing, end-to-end-testing does not contain the SRs it tests, it merely runs the python tests scripts (like mentioned `test_kvm.py`) and integrates with the ERP5 test suite. This also means we cannot access the files in the partition of the tested SRs, as those are on other computers. All we have access to is what a normal user requesting on panel would have access to.
+So unlike slapos-sr-testing, end-to-end-testing does not contain the SRs it tests, it merely runs the python tests scripts (like mentioned `test_kvm.py`) and integrates with the ERP5 test suite. This also means we cannot access the files in the partition of the tested SRs, as those are on other computers. All we have access to is what a normal user requesting on panel would have access to. The simpleran tests are an exception: they have an SSH key of the test machines.
