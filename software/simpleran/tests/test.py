@@ -260,8 +260,8 @@ class EnableAmarisoftTest:
     param = json.loads(t.getInstanceParameterDict()['_'])
     disabled = {'_': json.dumps(t.disabled_parameters(param))}
     try:
-      with mock.patch.object(type(t), 'getInstanceParameterDict',
-                             return_value=disabled):
+      # requestDefaultInstance sends _instance_parameter_dict
+      with mock.patch.object(type(t), '_instance_parameter_dict', disabled):
         t.requestDefaultInstance()
         # the promises pass
         t.waitForInstance()
