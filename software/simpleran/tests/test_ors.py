@@ -33,7 +33,7 @@ import requests
 import netaddr
 import subprocess
 
-from test import yamlpp_load, assertNoAmarisoftInit, assertExec, free_port, ENB_COM_WS_PORT, VIEW_COM_WS_PORT
+from test import yamlpp_load, assertNoAmarisoftInit, assertExec, free_port, EnableAmarisoftTest, ENB_COM_WS_PORT, VIEW_COM_WS_PORT
 
 from slapos.testing.testcase import makeModuleSetUpAndTestCaseClass
 
@@ -254,7 +254,14 @@ def load_yaml_conf(slap, name):
       slap.instance_directory, '*', 'etc', name + '.cfg'))[0]
     return yamlpp_load(conf_file)
 
-class TestENBParameters(ORSTestCase):
+class TestENBParameters(EnableAmarisoftTest, ORSTestCase):
+  amarisoft_services = ('lteenb-service-',)
+
+  # the parameters disable all the cells
+  @classmethod
+  def disabled_parameters(cls, param):
+    return dict(param, cell1=dict(param['cell1'], enable_cell='Disable eNB'))
+
   @classmethod
   def getInstanceParameterDict(cls):
     return {'_': json.dumps(enb_param_dict)}
@@ -572,7 +579,9 @@ class TestORSView(ORSTestCase):
     self.assertTrue(record['locked'], record)
 
 
-class TestCoreNetworkParameters(ORSTestCase):
+class TestCoreNetworkParameters(EnableAmarisoftTest, ORSTestCase):
+  amarisoft_services = ('ltemme-service-', 'lteims-service-')
+
   @classmethod
   def getInstanceParameterDict(cls):
     return {'_': json.dumps(core_network_param_dict)}
