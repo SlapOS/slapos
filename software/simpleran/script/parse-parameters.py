@@ -240,7 +240,7 @@ def ors_radio(config, publish, shared_list):
 
     # Call get-sdr-info script to detect hardware
     def get_sdr_info(channel, opt):
-        cmd = f"sudo -n {options['sdr-dir']}/get-sdr-info -{opt}"
+        cmd = f"sudo -n {options['script-dir']}/get-sdr-info -{opt}"
         if channel == 1:
             cmd += f' -c{channel}'
         return subprocess.check_output(cmd.split(' ')).decode()
