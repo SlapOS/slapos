@@ -184,6 +184,10 @@ product      = \
 # lteview runs with an lteenb or an lteue license
 license_product_list = ["lteenb", "lteue"] if product == "lteview" else [product]
 flavour_list = ["unpatched" if sdr100 else "patched"]
+if product == "ltemme":
+    # The flavours differ only for the SDR board, and the core network does not
+    # use it: a machine can have a key for only one of the flavours
+    flavour_list = ["unpatched", "patched"]
 amarisoft_path = install_dir / f'{version}.{revision}'
 fpga_path      = install_dir / f'fpga-{fpga_version}.{version}.{revision}'
 amarisoft_license_dir = install_dir / 'amarisoft-licenses'
@@ -244,7 +248,7 @@ check_amarisoft = True
 check_fpga      = True
 if amarisoft_path.is_dir():
     check_amarisoft = (time.time() - amarisoft_download_time) > 60 * 60
-if sdr100:
+if sdr100 or product == "ltemme":
     check_fpga = False
 elif fpga_path.is_dir():
     check_fpga = (time.time() - fpga_download_time     ) > 60 * 60
@@ -420,7 +424,8 @@ if check_amarisoft or check_fpga or (not has_license):
                     write_timestamp(f'{tmpdir}/timestamp', amarisoft_timestamp)
                     write_timestamp(f'{tmpdir}/download_time', int(time.time()))
                     atomic_write(f'{tmpdir}/flavour', flavour)
-                    run(f'sudo -n /opt/simpleran/init-sdr {tmpdir} FORCE')
+                    if product != "ltemme":
+                        run(f'sudo -n /opt/simpleran/init-sdr {tmpdir} FORCE')
                     swap_dir(tmpdir, amarisoft_path)
 
 

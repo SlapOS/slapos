@@ -589,6 +589,14 @@ class TestCoreNetworkParameters(EnableAmarisoftTest, ORSTestCase):
   def getInstanceSoftwareType(cls):
     return "core-network"
 
+  # the core network does not use the SDR board: it needs the unpatched build
+  def test_download_amarisoft(self):
+    path = glob.glob(os.path.join(
+      self.slap.instance_directory, '*', 'etc', 'run', 'download-amarisoft'))[0]
+    with open(path) as f:
+      args = [a for a in f.read().split() if a != '\\']
+    self.assertEqual(args[-3:], ['1', 'core-network', '"$@"'])
+
   # supervisord waits for the end of the program when it stops the service
   def test_sh_wrapper_exec(self):
     for name in ('mme', 'ims'):
