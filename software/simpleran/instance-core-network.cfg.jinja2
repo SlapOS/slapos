@@ -40,7 +40,7 @@ parts =
   check-interface-up.py
 # Don't add these sections during unit tests as there is no TUN IPv4 available
 {% if not slapparameter_dict.testing %}
-{%-  if slapparameter_dict.get('ims_pdn') %}
+{%-  if slapparameter_dict.get('ims_pdn') and slapparameter_dict.get('enable_amarisoft', True) %}
   ims-mms-listen-promise
 {%-  endif%}
 {%-  for i in range(slapparameter_dict.iperf3) %}
@@ -159,6 +159,9 @@ ws-url = ws://{{ slapparameter_dict[name + '_com_url'] }}
 ws-password = ${ws-{{ name }}-websocket-password:passwd}
 {%- if slapparameter_dict.get('error') %}
 error = {{ slapparameter_dict.get('error') }}
+{%- endif %}
+{%- if not slapparameter_dict.get('enable_amarisoft', True) %}
+disabled = true
 {%- endif %}
 script-path = {{ amarisoft_wrapper }}
 amarisoft-config-file = ${as-{{ name }}-config:output}

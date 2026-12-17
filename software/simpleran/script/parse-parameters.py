@@ -333,6 +333,13 @@ def ors_radio(config, publish, shared_list):
                 config[c]['enable_cell'] = True
                 config[c]['cell_type'] = 'eNB'
 
+    # All the cells are disabled by the parameters: do not run lteenb. This is
+    # not an error, contrary to a cell that is disabled below because its
+    # hardware is not detected: then the previous lteenb continues to run.
+    if sr_type != 'ue' and not any(
+            config[c].get('enable_cell', c == 'cell1') for c in ['cell1', 'cell2']):
+        config['enable_amarisoft'] = False
+
     # For ORS Classic, disable cell2
     if 'enable_cell' not in config['cell2']:
         config['cell2'].update(config['cell1'])

@@ -14,7 +14,9 @@
 parts =
   directory
   lte-ue-config
+{%- if slapparameter_dict.get('enable_amarisoft', True) %}
   lte-ue-service
+{%- endif %}
   nginx-launcher
   nginx-graceful
   monitor-base
