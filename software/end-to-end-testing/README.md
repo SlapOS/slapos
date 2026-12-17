@@ -110,6 +110,22 @@ What a test does to each machine:
 
 Two of these tests must not run at the same time on the same machine.
 
+#### Tests of download-amarisoft
+
+test_simpleran_ors_16port_multiband.py and test_simpleran_ors.py have the tests of `DownloadAmarisoftTest`
+(`simpleran_e2e.py`). They check the script that installs the Amarisoft programs in a partition:
+
+- `test_download_amarisoft_1_install`: stop the instances, empty their partitions, and install them again. The promises
+  must pass. The programs, their capabilities, the license and the FPGA file must be correct. The previous content of
+  the partitions stays in `/srv/simpleran-e2e-backup` during the test. If the installation fails, the test puts this
+  content back, and the content of the failed installation stays in `/srv/simpleran-e2e-backup/<partition>.failed`.
+- `test_download_amarisoft_2_no_restart`: `slapos node instance --force` must not restart the Amarisoft programs, and
+  must not replace the programs or the licenses.
+- `test_download_amarisoft_3_next_check`: one hour after the download, the script looks for a new version. It must
+  download nothing if there is no new version, and then wait one hour again.
+- `test_download_amarisoft_4_power_cut`: the script must repair the directories that a power cut leaves during an
+  installation.
+
 #### test_simpleran_rf.py
 
 Each side (A and B) has an instance of the `enb-gnb` software type and an instance of the `view` software type of
