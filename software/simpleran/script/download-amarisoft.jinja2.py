@@ -183,6 +183,7 @@ product      = \
    "view": "lteview"}[sys.argv[7]]
 # lteview runs with an lteenb or an lteue license
 license_product_list = ["lteenb", "lteue"] if product == "lteview" else [product]
+flavour_list = ["unpatched" if sdr100 else "patched"]
 amarisoft_path = install_dir / f'{version}.{revision}'
 fpga_path      = install_dir / f'fpga-{fpga_version}.{version}.{revision}'
 amarisoft_license_dir = install_dir / 'amarisoft-licenses'
@@ -229,6 +230,11 @@ for license_product in license_product_list:
 # Check current Amarisoft binary and FPGA timestamp
 current_amarisoft_timestamp = read_timestamp(amarisoft_path / 'timestamp')
 current_fpga_timestamp      = read_timestamp(fpga_path      / 'timestamp')
+try:
+    with open(amarisoft_path / 'flavour') as f:
+        current_flavour = f.read()
+except FileNotFoundError:
+    current_flavour = None
 # Check last download time to limit queries to shacache
 amarisoft_download_time = read_timestamp(amarisoft_path / 'download_time')
 fpga_download_time      = read_timestamp(fpga_path      / 'download_time')
@@ -300,21 +306,49 @@ if check_amarisoft or check_fpga or (not has_license):
     if check_amarisoft or check_fpga:
 
         log(f'Check for Encryption keys')
-        flavour = "unpatched" if sdr100 else "patched"
-        meta = [
-          f'cn=="{cn}"',
-          f'version=="{version}"',
-          f'revision=="{revision}"',
-          f'flavour=="{flavour}"',
-          f'timestamp>>"{current_amarisoft_timestamp}"',
-        ]
-        key_data_list = shacache_list(nc, meta, 'key-private:amarisoft')
+        for flavour in flavour_list:
+            meta = [
+              f'cn=="{cn}"',
+              f'version=="{version}"',
+              f'revision=="{revision}"',
+              f'flavour=="{flavour}"',
+              f'timestamp>>"0"',
+            ]
+            key_data_list = shacache_list(nc, meta, 'key-private:amarisoft')
+            if key_data_list:
+                break
+        else:
+            log(f'No encryption key for {cn}: {version}.{revision} {" or ".join(flavour_list)}')
 
-        if key_data_list:
+        if current_flavour not in (None, flavour):
+            current_amarisoft_timestamp = 0
+
+        # The timestamp of a key is the time of its upload, and is not related
+        # to the timestamps of the files
+        amarisoft_data_list = fpga_data_list = []
+        if key_data_list and check_amarisoft:
+            meta = [
+              f'version=="{version}"',
+              f'revision=="{revision}"',
+              f'flavour=="{flavour}"',
+              f'timestamp>>"{current_amarisoft_timestamp}"',
+            ]
+            amarisoft_data_list = shacache_list(nc, meta, 'file-private:amarisoft')
+        if key_data_list and check_fpga:
+            meta = [
+              f'fpga_version=="{fpga_version}"',
+              f'version=="{version}"',
+              f'revision=="{revision}"',
+              f'flavour=="{flavour}"',
+              f'timestamp>>"{current_fpga_timestamp}"',
+            ]
+            fpga_data_list = shacache_list(nc, meta, 'file-private:fpga')
+
+        if amarisoft_data_list or fpga_data_list:
 
             key_data = key_data_list[0]
 
-            log(f'Found encryption key: {version}.{revision}')
+            log(f'Found new files: {version}.{revision} {flavour}')
             log(f'Downloading encrypted key')
             encrypted_key = nc.download(key_data['sha512']).read()
             log(f'Decrypting key')
@@ -322,16 +356,8 @@ if check_amarisoft or check_fpga or (not has_license):
             private_symmetric_key = run(f'openssl pkeyutl -decrypt -inkey {key_dir}/{cn}.key',
               text=False, input=encrypted_key).stdout
 
-            if check_amarisoft and key_data_list:
+            if amarisoft_data_list:
                 log(f'Downloading, decrypting and extracting Amarisoft encrypted tar')
-                # Download new amarisoft version
-                meta = [
-                  f'version=="{version}"',
-                  f'revision=="{revision}"',
-                  f'flavour=="{flavour}"',
-                  f'timestamp>>"0"',
-                ]
-                amarisoft_data_list = shacache_list(nc, meta, 'file-private:amarisoft')
                 amarisoft_timestamp = int(amarisoft_data_list[0]['timestamp'])
 
                 # Get Nonce / IV
@@ -393,41 +419,36 @@ if check_amarisoft or check_fpga or (not has_license):
 
                     write_timestamp(f'{tmpdir}/timestamp', amarisoft_timestamp)
                     write_timestamp(f'{tmpdir}/download_time', int(time.time()))
+                    atomic_write(f'{tmpdir}/flavour', flavour)
                     run(f'sudo -n /opt/simpleran/init-sdr {tmpdir} FORCE')
                     swap_dir(tmpdir, amarisoft_path)
 
 
-            if check_fpga:
+            if fpga_data_list:
 
                 log(f'Downloading FPGA encrypted bin')
-                meta = [
-                  f'fpga_version=="{fpga_version}"',
-                  f'version=="{version}"',
-                  f'revision=="{revision}"',
-                  f'flavour=="{flavour}"',
-                  f'timestamp>>"{current_fpga_timestamp}"',
-                ]
-                fpga_data_list = shacache_list(nc, meta, 'file-private:fpga')
+                nonce = fpga_data_list[0]['nonce'].encode()
+                nonce = run(f'openssl base64 -A -d', text=False, input=nonce).stdout
+                fpga_timestamp = int(fpga_data_list[0]['timestamp'])
+                src = nc.download(fpga_data_list[0]['sha512']) # Download from shacache
+                reader = DecryptingReader(src, private_symmetric_key, nonce) # Decrypt
+                with tempfile.TemporaryDirectory(dir=install_dir, prefix='.download-') as tmpdir:
+                    with open(f'{tmpdir}/fpga.bin', 'wb+') as f:
+                        shutil.copyfileobj(reader, f)
+                    write_timestamp(f'{tmpdir}/timestamp', fpga_timestamp)
+                    write_timestamp(f'{tmpdir}/download_time', int(time.time()))
+                    swap_dir(tmpdir, fpga_path)
 
-                if fpga_data_list:
-
-                    nonce = fpga_data_list[0]['nonce'].encode()
-                    nonce = run(f'openssl base64 -A -d', text=False, input=nonce).stdout
-                    fpga_timestamp = int(fpga_data_list[0]['timestamp'])
-                    src = nc.download(fpga_data_list[0]['sha512']) # Download from shacache
-                    reader = DecryptingReader(src, private_symmetric_key, nonce) # Decrypt
-                    with tempfile.TemporaryDirectory(dir=install_dir, prefix='.download-') as tmpdir:
-                        with open(f'{tmpdir}/fpga.bin', 'wb+') as f:
-                            shutil.copyfileobj(reader, f)
-                        write_timestamp(f'{tmpdir}/timestamp', fpga_timestamp)
-                        write_timestamp(f'{tmpdir}/download_time', int(time.time()))
-                        swap_dir(tmpdir, fpga_path)
-
-            if check_amarisoft and amarisoft_data_list:
+            if amarisoft_data_list:
                 log(f'New Amarisoft version has been installed in {amarisoft_path} '\
                     f'(timestamp: {amarisoft_timestamp})')
-            if check_fpga and fpga_data_list:
+            if fpga_data_list:
                 log(f'FPGA binary has been installed in {fpga_path} (timestamp: {fpga_timestamp})')
+
+        # Wait 1 hour before the next check, also if there is no new version
+        for checked, path in ((check_amarisoft, amarisoft_path), (check_fpga, fpga_path)):
+            if checked and path.is_dir():
+                write_timestamp(path / 'download_time', int(time.time()))
 
 if product == "lteenb":
     set_cap(f'{amarisoft_path}/enb/lteenb',      ['cap_sys_nice'])
