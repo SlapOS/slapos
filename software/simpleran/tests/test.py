@@ -240,6 +240,40 @@ class AmariTestCase(_AmariTestCase):
     return '%s/%s' % (cls.computer_partition_root_path, path)
 
 
+# EnableAmarisoftTest verifies that the parameters of disabled_parameters stop
+# the Amarisoft programs of the instance, without an error, and that the
+# programs start again with the initial parameters.
+class EnableAmarisoftTest:
+  amarisoft_services = ()   # prefixes of the supervisord program names
+
+  @classmethod
+  def disabled_parameters(cls, param):
+    return dict(param, enable_amarisoft=False)
+
+  def _amarisoftPrograms(t):
+    with t.slap.instance_supervisor_rpc as supervisor:
+      return [p['name'] for p in supervisor.getAllProcessInfo()
+              if p['name'].startswith(t.amarisoft_services)]
+
+  def test_enable_amarisoft(t):
+    t.assertEqual(len(t._amarisoftPrograms()), len(t.amarisoft_services))
+    param = json.loads(t.getInstanceParameterDict()['_'])
+    disabled = {'_': json.dumps(t.disabled_parameters(param))}
+    try:
+      with mock.patch.object(type(t), 'getInstanceParameterDict',
+                             return_value=disabled):
+        t.requestDefaultInstance()
+        # the promises pass
+        t.waitForInstance()
+        t.assertEqual(t._amarisoftPrograms(), [])
+        conn = t.requestDefaultInstance().getConnectionParameterDict()
+        t.assertNotIn('0-ERROR.amarisoft', json.loads(conn['_']))
+    finally:
+      t.requestDefaultInstance()
+      t.waitForInstance()
+    t.assertEqual(len(t._amarisoftPrograms()), len(t.amarisoft_services))
+
+
 # ---- eNB + base class for similar services that do radio ----
 
 # RFTestCase4 is base class for tests of all services that do radio.
@@ -1135,40 +1169,6 @@ def assertExec(t, path, binary):
   with open(path, 'r') as f:
     last_line = f.read().strip().splitlines()[-1]
   t.assertRegex(last_line, r'^exec \S+/%s ' % binary)
-
-
-# EnableAmarisoftTest verifies that the parameters of disabled_parameters stop
-# the Amarisoft programs of the instance, without an error, and that the
-# programs start again with the initial parameters.
-class EnableAmarisoftTest:
-  amarisoft_services = ()   # prefixes of the supervisord program names
-
-  @classmethod
-  def disabled_parameters(cls, param):
-    return dict(param, enable_amarisoft=False)
-
-  def _amarisoftPrograms(t):
-    with t.slap.instance_supervisor_rpc as supervisor:
-      return [p['name'] for p in supervisor.getAllProcessInfo()
-              if p['name'].startswith(t.amarisoft_services)]
-
-  def test_enable_amarisoft(t):
-    t.assertEqual(len(t._amarisoftPrograms()), len(t.amarisoft_services))
-    param = json.loads(t.getInstanceParameterDict()['_'])
-    disabled = {'_': json.dumps(t.disabled_parameters(param))}
-    try:
-      with mock.patch.object(type(t), 'getInstanceParameterDict',
-                             return_value=disabled):
-        t.requestDefaultInstance()
-        # the promises pass
-        t.waitForInstance()
-        t.assertEqual(t._amarisoftPrograms(), [])
-        conn = t.requestDefaultInstance().getConnectionParameterDict()
-        t.assertNotIn('0-ERROR.amarisoft', json.loads(conn['_']))
-    finally:
-      t.requestDefaultInstance()
-      t.waitForInstance()
-    t.assertEqual(len(t._amarisoftPrograms()), len(t.amarisoft_services))
 
 
 # yamlpp_load loads yaml config file after preprocessing it.
