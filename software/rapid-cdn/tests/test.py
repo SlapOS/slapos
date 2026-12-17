@@ -9711,6 +9711,38 @@ class TestSlaveBackendResolution(SlaveHttpFrontendTestCase):
       self.assertNotIn('init-addr', option.split(), name)
       self.assertNotIn('resolvers', option.split(), name)
 
+  def getResolverSentCount(self):
+    partition_path = os.path.join(
+      self.instance_path, self.getPartitionId('caddy-frontend-1'))
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    self.addCleanup(client.close)
+    # a socket path is limited to 107 characters, partition paths are long
+    cwd = os.getcwd()
+    os.chdir(os.path.join(partition_path, 'var', 'run'))
+    try:
+      client.connect('backend-haproxy.sock')
+    finally:
+      os.chdir(cwd)
+    client.sendall(b'show resolvers rapid-cdn\n')
+    client.shutdown(socket.SHUT_WR)
+    with client.makefile() as fh:
+      response = fh.read()
+    sent_list = re.findall(r'(?m)^\s+sent:\s+(\d+)$', response)
+    self.assertTrue(sent_list, response)
+    return sum(int(q) for q in sent_list)
+
+  def test_backend_haproxy_query_rate(self):
+    # each name is re-resolved once a minute: re-resolving each second
+    # floods the resolver of the node with many hostname backends
+    self.assertRegex(
+      self._get_backend_haproxy_configuration(),
+      r'(?m)^  timeout resolve 60s$')
+    sent = self.getResolverSentCount()
+    time.sleep(10)
+    sent = self.getResolverSentCount() - sent
+    # a resolution of a name takes at most a few queries (A, AAAA, retries)
+    self.assertLess(sent, 5 * self.backend_hostname_count)
+
   def test_server_state_saved(self):
     self.assertRegex(
       self._get_backend_haproxy_configuration(),

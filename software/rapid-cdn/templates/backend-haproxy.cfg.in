@@ -12,11 +12,30 @@ global
     and periodically: starting never waits on the resolver, and a name which
     failed to resolve is retried. Long holds on errors keep the last known
     address during a resolver outage. #}
+{%- set backend_hostname_dict = {} %}
+{%- for slave_instance in backend_slave_dict.values() %}
+{%-   for prefix in ('http_backend', 'https_backend') %}
+{%-     set info_dict = slave_instance[prefix] %}
+{%-     set host_list = [info_dict['hostname'], info_dict['health-check-failover-hostname']] %}
+{%-     for netloc in info_dict['netloc-list'] + info_dict['health-check-netloc-list'] %}
+{%-       do host_list.append(netloc.rsplit(':', 1)[0]) %}
+{%-     endfor %}
+{%-     for host in host_list %}
+{%-       if host and ':' not in host and not host.replace('.', '').isdigit() %}
+{%-         do backend_hostname_dict.__setitem__(host, None) %}
+{%-       endif %}
+{%-     endfor %}
+{%-   endfor %}
+{%- endfor %}
+{#- haproxy queries each name every "timeout resolve", ignoring the TTL of the
+    records, so the interval grows with the count of names to keep the query
+    rate of the frontend below about 30 per second #}
+{%- set resolve_interval = [60, (len(backend_hostname_dict) + 9) // 10] | max %}
 resolvers rapid-cdn
   parse-resolv-conf
   accepted_payload_size 8192
   resolve_retries 3
-  timeout resolve 1s
+  timeout resolve {{ resolve_interval }}s
   timeout retry 1s
   hold valid 60s
   hold nx 30s

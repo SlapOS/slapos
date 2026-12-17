@@ -84,7 +84,11 @@ resolve stayed disabled until the next restart. Backend hostnames are now
 resolved only by DNS, by haproxy in the background, with the nameservers of
 ``/etc/resolv.conf``, and re-resolved every 60 s; on a resolver error the last
 known address is kept for 1 h. The ports open at once whatever the state of the
-resolver.
+resolver. A frontend node supports up to 500 distinct backend hostnames: above
+that count, the queries sent together at each start, reload and re-resolution
+can overload the resolver of the node. Above 600 names the re-resolution
+interval grows to one tenth of a second per name, so that the average query
+rate stays below about 30 per second.
 (`!2337 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2337>`__)
 
 Backend hostnames are resolved by DNS only and prefer IPv4
@@ -93,10 +97,12 @@ Backend hostnames are resolved by DNS only and prefer IPv4
 
 A backend given by hostname in ``url``, ``https-url``, the health check failover
 URLs or a ``netloc-list`` now follows changes of its DNS records within about a
-minute, without waiting for a restart of the frontend. When the name has both
-an IPv4 and an IPv6 address, the IPv4 address is used. The name is resolved by
-DNS only: a name known only to the frontend node, like ``localhost``, or a short
-name completed by its search domains, does not resolve anymore. Use the IP
+minute, without waiting for a restart of the frontend. A frontend node supports
+up to 500 distinct backend hostnames; above 600, a backend follows the changes
+of its DNS records more slowly. When the name has both an IPv4 and an IPv6
+address, the IPv4 address is used. The name is resolved by DNS only: a name
+known only to the frontend node, like ``localhost``, or a short name completed
+by its search domains, does not resolve anymore. Use the IP
 address of such a backend instead.
 (`!2337 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2337>`__)
 
