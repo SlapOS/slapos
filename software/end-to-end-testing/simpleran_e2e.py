@@ -70,6 +70,11 @@ while True:
 """
 
 BUILD_TIMEOUT = 4 * 3600
+# one job for each 1.5 GiB of memory, at most one for each core: a C++ compiler
+# can use 1 GiB, and the kernel kills it when there is no memory left
+BUILD_JOBS = (
+  "$(awk -v cores=$(nproc) '/^MemTotal:/ {jobs = int($2 / 1572864); "
+  "print jobs < 1 ? 1 : jobs < cores ? jobs : cores}' /proc/meminfo)")
 APPLY_TIMEOUT = 15 * 60
 PROMISE_TIMEOUT = 3 * 60
 FRONTEND_TIMEOUT = 20 * 60
@@ -258,8 +263,8 @@ class Machine:
     before = self.run(completed)
     self.logger.info('%s: build %s', self.computer_guid, software_url)
     t0 = time.time()
-    self.check('MAKEFLAGS=-j$(nproc) slapos node software --force --only %s' %
-               shlex.quote(software_url), timeout=BUILD_TIMEOUT)
+    self.check('MAKEFLAGS=-j%s slapos node software --force --only %s' % (
+      BUILD_JOBS, shlex.quote(software_url)), timeout=BUILD_TIMEOUT)
     after = self.run(completed)
     if after[0] or after == before:
       raise RuntimeError('%s: %s is not supplied on this machine' % (
