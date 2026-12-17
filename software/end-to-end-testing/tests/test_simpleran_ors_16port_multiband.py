@@ -2,7 +2,7 @@ import json
 import hashlib
 import hmac
 import time
-from simpleran_e2e import SimpleranTestCase
+from simpleran_e2e import DownloadAmarisoftTest, SimpleranTestCase
 from websocket import create_connection
 from websocket import _exceptions
 
@@ -341,7 +341,7 @@ class WebsocketTestClass(SimpleranTestCase):
         self.ue_send({"message": "power_off", "ue_id": ue_id})
         self.ue_recv()
 
-class ORSTest(WebsocketTestClass):
+class ORSTest(DownloadAmarisoftTest, WebsocketTestClass):
 
     def setUp(self):
         super().setUp()
@@ -381,6 +381,11 @@ class ORSTest(WebsocketTestClass):
                 self.close_enb_websocket_connection()
                 if wait_ue:
                     self.close_ue_websocket_connection()
+
+    def download_amarisoft_requests(self):
+        ue_params = self.setup_enb_gnb(False, "B39", "TDD")
+        self.setup_ue(False, "TDD", ue_params, {})
+        return [self.service_request(ref) for ref in self.parameters]
 
     def start_enb_gnb(self, nr, dl_arfcn, *refs):
         """start_enb_gnb waits until lteenb runs the cell, then starts refs

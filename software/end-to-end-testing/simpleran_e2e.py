@@ -16,6 +16,9 @@ SimpleranTestCase.setUpClass prepares each machine:
 A subclass gives the requests with initial_requests, and then uses only
 request_and_apply.
 
+DownloadAmarisoftTest adds the tests of the script that installs the Amarisoft
+programs in a partition, download-amarisoft.py.
+
 Test parameters (parameter_list of the test in the e2e instance):
   simpleran_commit: full hash of the commit to test. The git remote GIT_REMOTE
     of SLAPOS_DIR must have this commit, on each machine.
@@ -41,6 +44,8 @@ SLAPOS_DIR = '/opt/slapos-sr'
 SOFTWARE_ROOT = '/opt/slapgrid'
 INSTANCE_ROOT = '/srv/slapgrid'
 GIT_REMOTE = 'local'
+# content of the partitions that DownloadAmarisoftTest empties
+BACKUP_ROOT = '/srv/simpleran-e2e-backup'
 SIMPLERAN = '/software/simpleran/'
 
 CRON_TIMER = 'simpleran-e2e-cron'
@@ -78,7 +83,40 @@ BUILD_JOBS = (
   "print jobs < 1 ? 1 : jobs < cores ? jobs : cores}' /proc/meminfo)")
 APPLY_TIMEOUT = 15 * 60
 PROMISE_TIMEOUT = 3 * 60
+# the installation downloads the Amarisoft programs
+INSTALL_TIMEOUT = 20 * 60
+DOWNLOAD_TIMEOUT = 10 * 60
+STOP_TIMEOUT = 3 * 60
 FRONTEND_TIMEOUT = 20 * 60
+
+
+# {software type: (directory of the program in the Amarisoft directory,
+#                   {program: its capabilities}, programs that run)}
+AMARISOFT_PROGRAMS = {
+  'enb-gnb': ('enb', {
+    'lteenb': {'cap_sys_nice'},
+    'lteenb-avx2': {'cap_sys_nice'},
+  }, {'lteenb'}),
+  'core-network': ('mme', {
+    'lteims': {'cap_sys_admin', 'cap_net_raw'},
+  }, {'ltemme', 'lteims'}),
+  'ue': ('ue', {
+    'lteue': {'cap_sys_nice'},
+    'lteue-avx2': {'cap_sys_nice'},
+  }, {'lteue'}),
+}
+
+
+def parse_getcap(output):
+  """parse_getcap returns {file name: capabilities} from the output of getcap.
+  The format of a line depends on the version of libcap:
+  "<path> cap_a,cap_b=ep" or "<path> = cap_a,cap_b+ep"."""
+  result = {}
+  for line in output.splitlines():
+    m = re.match(r'^(\S+) (?:= )?(\S+)[=+]([eip]+)$', line.strip())
+    if m and set(m.group(3)) >= {'e', 'p'}:
+      result[os.path.basename(m.group(1))] = set(m.group(2).split(','))
+  return result
 
 
 def unwrap(parameter_dict):
@@ -289,6 +327,84 @@ class Machine:
         '%s: %s still runs Amarisoft programs. Its software release must have '
         'the parameters that disable them:\n%s' % (
           self.computer_guid, partition, output))
+
+  def amarisoft_processes(self, partition):
+    """amarisoft_processes returns {(pid, start time): program} for the
+    Amarisoft programs that run in partition. It ignores the checks of a
+    configuration (option -d)."""
+    output = self.check(
+      'ps -ww -o pid=,lstart=,args= -u $(stat -c %%U %s/%s) || true' % (
+        INSTANCE_ROOT, partition))
+    result = {}
+    for line in output.splitlines():
+      m = re.match(r'^\s*(\d+) (.{24}) \S*/(lte(?:enb|ue|mme|ims|view))'
+                   r'(?:-avx2)? (?!-d )', line)
+      if m:
+        result[m.group(1), m.group(2)] = m.group(3)
+    return result
+
+  def empty_partition(self, partition):
+    """empty_partition moves the content of a stopped partition to
+    BACKUP_ROOT. It keeps .slapos-resource: slapos node format writes this
+    file, and slapgrid also ignores the file when it checks that a partition is
+    empty."""
+    path = '%s/%s' % (INSTANCE_ROOT, partition)
+    backup = '%s/%s' % (BACKUP_ROOT, partition)
+    t0 = time.time()
+    while True:
+      code, output = self.run('pgrep -a -u $(stat -c %%U %s)' % path)
+      if code == 1:
+        break
+      # the jobs of the cron of the partition continue when its cron stops
+      if time.time() - t0 > STOP_TIMEOUT:
+        raise RuntimeError('%s: programs run in %s:\n%s' % (
+          self.computer_guid, partition, output))
+      time.sleep(1)
+    self.check(
+      'set -e; install -d -m 700 {root}; rm -rf {backup}; mkdir {backup}; '
+      'find {path} -mindepth 1 -maxdepth 1 ! -name .slapos-resource '
+      '-exec mv -t {backup} {{}} +'.format(
+        root=BACKUP_ROOT, backup=backup, path=path), timeout=600)
+    content = self.check('ls -A %s' % path)
+    if content != '.slapos-resource':
+      raise RuntimeError('%s: %s is not empty: %s' % (
+        self.computer_guid, partition, content))
+
+  def restore_partition(self, partition):
+    """restore_partition replaces the content of a stopped partition with the
+    content that empty_partition moved. The previous content goes to
+    <partition>.failed in BACKUP_ROOT."""
+    self.check(
+      'set -e; [ -e {backup}/buildout.cfg ]; '
+      'rm -rf {backup}.failed; mkdir {backup}.failed; '
+      'find {path} -mindepth 1 -maxdepth 1 ! -name .slapos-resource '
+      '-exec mv -t {backup}.failed {{}} +; '
+      'find {backup} -mindepth 1 -maxdepth 1 -exec mv -t {path} {{}} +; '
+      'rmdir {backup}'.format(
+        backup='%s/%s' % (BACKUP_ROOT, partition),
+        path='%s/%s' % (INSTANCE_ROOT, partition)), timeout=600)
+
+  def delete_backup(self, partition):
+    self.check('rm -rf %s/%s' % (BACKUP_ROOT, partition), timeout=600)
+
+  def wait_download(self, partition):
+    """wait_download waits until download-amarisoft does not run.
+    slapos node instance starts it, and does not wait for its end."""
+    t0 = time.time()
+    while True:
+      # supervisorctl status fails if the program does not run
+      output = self.run('slapos node supervisorctl status '
+                        '%s:download-amarisoft' % partition)[1]
+      if re.search(r'\b(EXITED|STOPPED|FATAL)\b', output):
+        return
+      if time.time() - t0 > DOWNLOAD_TIMEOUT:
+        raise TimeoutError('%s: download-amarisoft of %s: %s' % (
+          self.computer_guid, partition, output))
+      time.sleep(1)
+
+  def download_log(self, partition):
+    return self.read_file('%s/%s/.%s_download-amarisoft.log' % (
+      INSTANCE_ROOT, partition, partition)) or ''
 
   def timestamp(self, partition):
     """timestamp returns the timestamp of the last request that slapgrid
@@ -658,8 +774,10 @@ class SimpleranTestCase(e2e.EndToEndTestCase):
     t0 = time.time()
     args = ['--force'] if force else []
     todo = dict(partition_dict)
+    count = 0
     while True:
       code, output = machine.process(list(todo), *args)
+      count += 1
       args = []
       if code not in (SLAPGRID_SUCCESS, SLAPGRID_PROMISE_FAIL):
         raise RuntimeError('%s: slapos node instance: exit code %s\n%s' % (
@@ -668,6 +786,8 @@ class SimpleranTestCase(e2e.EndToEndTestCase):
       todo = {p: timestamp for p, timestamp in todo.items()
               if not is_processed(accept, machine.timestamp(p), timestamp)}
       if not todo:
+        if count > 1:
+          cls.logger.info('%s: slapos node instance ran %d times', guid, count)
         return
       if time.time() - t0 > promise_timeout:
         # slapgrid logs the failed promises again at the end of its output
@@ -676,3 +796,235 @@ class SimpleranTestCase(e2e.EndToEndTestCase):
             guid, ', '.join(todo), promise_timeout,
             '\n'.join(output.strip().splitlines()[-5:])))
       time.sleep(1)
+
+
+class DownloadAmarisoftTest:
+  """DownloadAmarisoftTest has the tests of download-amarisoft.py, the script
+  that installs the Amarisoft programs, their capabilities, their license and
+  the FPGA file in a partition. It is a mixin of SimpleranTestCase.
+
+  slapos node instance starts the script and does not wait for its end. Thus an
+  error of the script is only in its log, and in the promises of the next
+  slapos node instance."""
+
+  # number of slapos node instance --force, and seconds between them
+  force_count = 4
+  force_interval = 5
+
+  def download_amarisoft_requests(self):
+    """download_amarisoft_requests returns the requests of the instances to
+    check, with parameters that start their Amarisoft programs."""
+    raise NotImplementedError
+
+  def _setup_download_amarisoft(self):
+    """_setup_download_amarisoft applies the requests, and returns them with
+    [(software type, machine, partition)]."""
+    request_list = self.download_amarisoft_requests()
+    self.request_and_apply(request_list)
+    return request_list, self._partitions_of(request_list)
+
+  def _partitions_of(self, request_list):
+    result = []
+    for r in request_list:
+      if not r.get('shared'):
+        info = self.get_instance(r['name'])
+        result.append((r['software_type'], self.machines[r['computer_guid']],
+                       info['compute_partition_id']))
+    return result
+
+  def _state(self, partition_list):
+    """_state returns what must not change when slapos node instance runs
+    again: the processes, the programs and the licenses."""
+    state = {}
+    for software_type, machine, partition in partition_list:
+      directory = AMARISOFT_PROGRAMS[software_type][0]
+      state[partition] = {
+        'processes': machine.amarisoft_processes(partition),
+        'files': machine.check(
+          "cd %s/%s/bin; stat -L -c '%%n %%i %%y' [0-9]*/%s/lte*; "
+          "find amarisoft-licenses -type f -printf '%%p %%i %%t\\n' | sort" % (
+            INSTANCE_ROOT, partition, directory)),
+      }
+    return state
+
+  def _check_programs_run(self, partition_list):
+    for software_type, machine, partition in partition_list:
+      programs = machine.amarisoft_processes(partition)
+      self.assertEqual(
+        sorted(programs.values()), sorted(AMARISOFT_PROGRAMS[software_type][2]),
+        '%s: unexpected Amarisoft programs: %s' % (partition, programs))
+
+  def _process(self, partition_list):
+    """_process runs slapos node instance --force, waits for the end of
+    download-amarisoft, and returns the exit code of slapos node instance and
+    the new lines in the log of download-amarisoft, by partition."""
+    log = {p: m.download_log(p) for _, m, p in partition_list}
+    code_dict = {}
+    for machine in {id(m): m for _, m, _ in partition_list}.values():
+      code_dict[machine.computer_guid] = machine.process(
+        [p for _, m, p in partition_list if m is machine], '--force')
+    new_log = {}
+    for _, machine, partition in partition_list:
+      machine.wait_download(partition)
+      text = machine.download_log(partition)
+      previous = log[partition]
+      # supervisord can rotate the log
+      new_log[partition] = \
+        text[len(previous):] if text.startswith(previous) else text
+    return code_dict, new_log
+
+  def _check_log(self, log_dict):
+    for partition, text in log_dict.items():
+      self.assertNotRegex(text, r'(?m)^(Traceback|Error)',
+                          '%s: download-amarisoft failed' % partition)
+
+  def _check_promises(self, code_dict):
+    for guid, (code, output) in code_dict.items():
+      self.assertEqual(code, SLAPGRID_SUCCESS,
+                       '%s: slapos node instance: exit code %s\n%s' % (
+                         guid, code, output[-3000:]))
+
+  def _restore(self, request_list, partition_list):
+    self.logger.info('The installation failed: restore %s', ', '.join(
+      p for _, _, p in partition_list))
+    self._stop(request_list)
+    for _, machine, partition in partition_list:
+      machine.restore_partition(partition)
+    self.request_and_apply(request_list, force=True, check_promise=False)
+
+  def _stop(self, request_list):
+    self.request_and_apply(
+      [dict(r, state='stopped') for r in request_list if not r.get('shared')],
+      check_promise=False)
+
+  def test_download_amarisoft_1_install(self):
+    """Install the instances in empty partitions."""
+    request_list, partition_list = self._setup_download_amarisoft()
+    self._stop(request_list)
+    moved = []
+    try:
+      for i in partition_list:
+        i[1].empty_partition(i[2])
+        moved.append(i)
+      # The first slapos node instance starts the download. The next ones start
+      # the Amarisoft programs, when the download is complete.
+      self.request_and_apply(request_list, force=True,
+                             promise_timeout=INSTALL_TIMEOUT)
+      for i in partition_list:
+        i[1].wait_download(i[2])
+        self._check_install(*i)
+      self._check_programs_run(partition_list)
+    except BaseException:
+      # the other tests need instances that work
+      self._restore(request_list, moved)
+      raise
+    for _, machine, partition in partition_list:
+      machine.delete_backup(partition)
+
+  def _check_install(self, software_type, machine, partition):
+    directory, capabilities, _ = AMARISOFT_PROGRAMS[software_type]
+    path = '%s/%s' % (INSTANCE_ROOT, partition)
+    self._check_log({partition: machine.download_log(partition)})
+
+    output = machine.check('getcap -r %s/bin' % path)
+    self.logger.info('%s: %s', partition, output)
+    current = parse_getcap(output)
+    for program, expected in capabilities.items():
+      self.assertEqual(current.get(program), expected,
+                       '%s: wrong capabilities of %s: %s' % (
+                         partition, program, output))
+
+    file_list = machine.check(
+      "cd %s/bin; find -L . -maxdepth 3 -type f -size +0 "
+      "\\( -path './[0-9]*/%s/*' -o -path './fpga-*' -o "
+      "-path './amarisoft-licenses/*' \\)" % (path, directory)).splitlines()
+    for program in set(capabilities) | AMARISOFT_PROGRAMS[software_type][2]:
+      self.assertTrue(
+        [f for f in file_list if f.endswith('/%s/%s' % (directory, program))],
+        '%s: %s is missing' % (partition, program))
+    command = machine.read_file(path + '/etc/run/download-amarisoft')
+    if software_type != 'core-network':
+      # this argument is 1 for the SDR100 boards: they use the unpatched
+      # Amarisoft build, and keep their own FPGA file
+      sdr100 = re.search(r'\b([01])\s+%s\b' % software_type, command).group(1)
+      self.assertEqual(
+        len([f for f in file_list if f.endswith('/fpga.bin')]),
+        0 if sdr100 == '1' else 1, '%s: wrong FPGA files' % partition)
+    empty = machine.check(
+      'find %s/bin/amarisoft-licenses -type f -size 0' % path)
+    self.assertFalse(empty, '%s: empty license' % partition)
+    self._check_no_temporary_file(machine, partition)
+
+  def _check_no_temporary_file(self, machine, partition):
+    left = machine.check(
+      "cd %s/%s/bin; find . amarisoft-licenses -maxdepth 1 "
+      "\\( -name '.download-*' -o -name '*.old' -o -name '.*.tmp' \\)" % (
+        INSTANCE_ROOT, partition))
+    self.assertFalse(left, '%s: temporary files' % partition)
+
+  def test_download_amarisoft_2_no_restart(self):
+    """slapos node instance does not restart the Amarisoft programs, and does
+    not replace the programs and the licenses."""
+    _, partition_list = self._setup_download_amarisoft()
+    for _, machine, partition in partition_list:
+      machine.wait_download(partition)
+    self._check_programs_run(partition_list)
+    state = self._state(partition_list)
+    for i in range(self.force_count):
+      time.sleep(self.force_interval)
+      code_dict, log_dict = self._process(partition_list)
+      self._check_log(log_dict)
+      self._check_promises(code_dict)
+      self.assertEqual(self._state(partition_list), state,
+                       'changed by slapos node instance, run %d' % (i + 1))
+
+  def test_download_amarisoft_3_next_check(self):
+    """One hour after the download, the script looks for a new version. It
+    downloads nothing if there is no new version, and then waits one hour
+    again."""
+    _, partition_list = self._setup_download_amarisoft()
+    for _, machine, partition in partition_list:
+      machine.wait_download(partition)
+    state = self._state(partition_list)
+    for _, machine, partition in partition_list:
+      machine.check(
+        'for f in %s/%s/bin/*/download_time; do '
+        'echo -n $(($(date +%%s) - 7200)) > $f; done' % (
+          INSTANCE_ROOT, partition))
+    code_dict, log_dict = self._process(partition_list)
+    self._check_log(log_dict)
+    self._check_promises(code_dict)
+    self.assertEqual(self._state(partition_list), state,
+                     'download without new version')
+    for _, machine, partition in partition_list:
+      old = machine.check(
+        'for f in %s/%s/bin/*/download_time; do '
+        '[ $(($(date +%%s) - $(cat $f))) -lt 3600 ] || echo $f; done' % (
+          INSTANCE_ROOT, partition))
+      self.assertFalse(old, 'the script looks for a new version at each run')
+
+  def test_download_amarisoft_4_power_cut(self):
+    """The script repairs the directories that a power cut leaves between the
+    two renames that install a new version."""
+    _, partition_list = self._setup_download_amarisoft()
+    for _, machine, partition in partition_list:
+      machine.wait_download(partition)
+    state = self._state(partition_list)
+    for _, machine, partition in partition_list:
+      machine.check(
+        'set -e; cd %s/%s/bin; '
+        'for d in [0-9]*.* fpga-*; do [ ! -d $d ] || mv $d $d.old; done; '
+        'mkdir .download-e2e; touch .download-e2e/file '
+        'amarisoft-licenses/.e2e.key.tmp; '
+        'chown -R --reference=. .download-e2e '
+        'amarisoft-licenses/.e2e.key.tmp' % (INSTANCE_ROOT, partition))
+    # the first run starts the script, which repairs the directories
+    _, log_dict = self._process(partition_list)
+    self._check_log(log_dict)
+    for _, machine, partition in partition_list:
+      self._check_no_temporary_file(machine, partition)
+    code_dict, log_dict = self._process(partition_list)
+    self._check_log(log_dict)
+    self._check_promises(code_dict)
+    self.assertEqual(self._state(partition_list), state,
+                     'changed after a power cut')
