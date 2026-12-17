@@ -9,6 +9,9 @@ from websocket import _exceptions
 # End to end tests of Simpleran: an eNB / gNB, a core network and a simulated
 # UE run on one machine.
 #
+# The machine needs an SDR board that supports all the FR1 bands. A test of an
+# ORS Duo with MIMO 4x4 and a UE needs 16 RF ports.
+#
 # Test parameters, with those of simpleran_e2e.py (machines has one machine):
 #   enb_gnb_instance_name, core_network_instance_name,
 #   core_network_sim_instance_name, ue_instance_name, ue_cell_instance_name,

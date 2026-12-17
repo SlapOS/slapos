@@ -67,16 +67,25 @@ There are 3 example tests available in end-to-end testing SR:
 - test_health.py
   Request a Monitor instance with published SR and log promises output
 
-The `tests` directory has more tests, for example:
+The `tests` directory also has the tests of Simpleran. Their names start with `test_simpleran`:
+- test_simpleran_ors_16port_multiband.py
+  Connect a simulated UE to an eNB / gNB with the configurations of the ORS, on one machine. The machine needs an SDR
+  board that supports all the FR1 bands. A test of an ORS Duo with MIMO 4x4 and a UE needs 16 RF ports
+- test_simpleran_ors.py
+  Apply configurations to a real ORS (ORS Classic or ORS Duo), without UE
 - test_simpleran_rf.py
   Measure the radio of two simpleran nodes (A and B) in both directions and write a report (see below)
+- test_simpleran_lopcomm.py
+  Test Lopcomm radio units
 
 All tests should be written in Python with a `.py` extension and should have names that start with `test_`.
+The name of a Simpleran test must start with `test_simpleran`.
 
-### Simpleran tests: test_ors.py, test_ors_hardware.py and test_simpleran_rf.py
+### Simpleran tests
 
-These tests use `simpleran_e2e.py`, which the software release installs next to the tests. A test does not wait for the
-cron of the test machines: it sends a request, and then runs `slapos node instance` on the machine with SSH.
+test_simpleran_ors_16port_multiband.py, test_simpleran_ors.py and test_simpleran_rf.py use `simpleran_e2e.py`, which the
+software release installs next to the tests. A test does not wait for the cron of the test machines: it sends a request,
+and then runs `slapos node instance` on the machine with SSH.
 
 Parameters of each of these tests, in `parameter_list`:
 
