@@ -9,7 +9,8 @@ SimpleranTestCase.setUpClass prepares each machine:
 - it stops cron, with a timer that starts cron again if the test is killed;
 - it checks out the commit to test in SLAPOS_DIR and builds the software
   releases of the test;
-- it stops the other simpleran instances of the machine;
+- it disables the Amarisoft programs of the other simpleran instances of the
+  machine, with their parameters: the instances stay started;
 - it applies the first requests of the test.
 
 A subclass gives the requests with initial_requests, and then uses only
@@ -86,8 +87,31 @@ def is_simpleran(software_url):
   return SIMPLERAN in software_url
 
 
-def instances_to_stop(instance_list, test_names):
-  """instances_to_stop returns the instances that run simpleran and are not
+def disabled_parameters(software_url, software_type, parameters):
+  """disabled_parameters returns the parameters of a simpleran instance with
+  the changes that stop its Amarisoft programs. The other parameters stay."""
+  p = json.loads(json.dumps(parameters))
+  ors = os.path.basename(software_url).startswith('software-ors')
+  if ors and software_type == 'enb-gnb':
+    for cell in ('cell1', 'cell2'):
+      # the software release for one cell rejects cell2
+      if cell == 'cell1' or cell in p:
+        c = p.setdefault(cell, {})
+        # keep the kind of the cell: it selects the schema of the cell
+        c['enable_cell'] = c.get('enable_cell', 'Enable gNB').replace(
+          'Enable', 'Disable')
+  elif software_type == 'test-model':
+    for cell in ('cell1', 'cell2'):
+      p.setdefault(cell, {})['enable_cell'] = False
+  elif ors and software_type == 'ue':
+    p.setdefault('ue', {})['enable_amarisoft'] = False
+  else:
+    p['enable_amarisoft'] = False
+  return p
+
+
+def instances_to_disable(instance_list, test_names):
+  """instances_to_disable returns the instances that run simpleran and are not
   part of the test."""
   return [i for i in instance_list
           if is_simpleran(i['software_release_uri'])
@@ -248,6 +272,18 @@ class Machine:
 
   # ---- partitions ----
 
+  def check_no_amarisoft(self, partition):
+    """check_no_amarisoft raises an error if an Amarisoft program runs in
+    partition."""
+    code, output = self.run(
+      "pgrep -a -u $(stat -c %%U %s/%s) -f '/(lte(enb|ue|mme|ims|view)"
+      "(-avx2)?|sdr_play) '" % (INSTANCE_ROOT, partition))
+    if code != 1:
+      raise RuntimeError(
+        '%s: %s still runs Amarisoft programs. Its software release must have '
+        'the parameters that disable them:\n%s' % (
+          self.computer_guid, partition, output))
+
   def timestamp(self, partition):
     """timestamp returns the timestamp of the last request that slapgrid
     processed with success, None if there is none."""
@@ -355,25 +391,38 @@ class SimpleranTestCase(e2e.EndToEndTestCase):
       machine.stop_cron()
 
       machine.checkout(cls.simpleran_commit)
+
+      disable_list = []
+      partition_list = []
+      for i in instances_to_disable(instance_list, test_names):
+        info = cls.rpc('slapos.get.v0.software_instance',
+                       instance_guid=i['instance_guid'])
+        if info['root_instance_title'] != info['title']:
+          # only its parent can change its parameters
+          cls.logger.warning('%s: cannot disable %s', guid, info['title'])
+          continue
+        disable_list.append(cls._disable_request_of(info))
+        partition_list.append(i['compute_partition_id'])
+
       software_url_list = sorted({
         r['software_url'] for r in request_list
         if r['computer_guid'] == guid})
       for software_url in software_url_list:
         if not software_url.startswith(SLAPOS_DIR + '/'):
           raise ValueError('%s is not in %s' % (software_url, SLAPOS_DIR))
+      # the build of an instance to disable can be too old for the parameters
+      # that disable it
+      software_url_list += sorted({
+        r['software_url'] for r in disable_list
+        if r['software_url'].startswith(SLAPOS_DIR + '/')
+      } - set(software_url_list))
+      for software_url in software_url_list:
         machine.check_hash(software_url)
         machine.build(software_url)
 
-      stop_list = []
-      for i in instances_to_stop(instance_list, test_names):
-        info = cls.rpc('slapos.get.v0.software_instance',
-                       instance_guid=i['instance_guid'])
-        if info['root_instance_title'] != info['title']:
-          # only its parent can change its state
-          cls.logger.warning('%s: cannot stop %s', guid, info['title'])
-          continue
-        stop_list.append(cls._request_of(info, state='stopped'))
-      cls.request_and_apply(stop_list)
+      cls.request_and_apply(disable_list, force=True, check_promise=False)
+      for partition in partition_list:
+        machine.check_no_amarisoft(partition)
     # The software release can change without a change of the parameters. Each
     # test applies its own parameters, and then checks the promises.
     result = cls.request_and_apply(request_list, force=True,
@@ -463,6 +512,16 @@ class SimpleranTestCase(e2e.EndToEndTestCase):
       'computer_guid': info['computer_guid'],
       'state': state,
     }
+
+  @classmethod
+  def _disable_request_of(cls, info):
+    """_disable_request_of returns the request that stops the Amarisoft
+    programs of an instance. The instance stays started."""
+    request = cls._request_of(info, 'started')
+    request['parameters'] = {'_': json.dumps(disabled_parameters(
+      info['software_release_uri'], info['software_type'],
+      unwrap(info['parameters'])))}
+    return request
 
   @classmethod
   def existing_request(cls, name, parameters=None, state='started'):

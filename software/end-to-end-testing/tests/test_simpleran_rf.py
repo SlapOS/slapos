@@ -15,8 +15,9 @@ on the computer of the side:
   FDD cell, set uplink_cell: a cell with its downlink frequency on the uplink
   frequency of the cell. Without uplink_cell, the uplink test is skipped.
 
-The enb and the view of a side use the same SDR. Thus the test stops the view
-of the transmitting side and the enb of the receiving side first.
+The enb and the view of a side use the same SDR. Thus the test first
+disables the view of the transmitting side and the enb of the receiving side,
+with their parameters.
 
 The view publishes the parameters that it measures. The test reads the
 measurement records (view-measure.json.log) and the view report with SSH, in
@@ -25,8 +26,8 @@ the SNR and the EVM are in the limits of CONFIG. The other values go into the
 report only.
 
 The report (JSON and HTML) and a copy of the view reports go into the
-directory of SLAPOS_E2E_TEST_LOG_FILE. The instances stay, in the stopped
-state, for the next run.
+directory of SLAPOS_E2E_TEST_LOG_FILE. The instances stay for the next run,
+without Amarisoft program.
 
 CONFIG gives the parameters. The parameter_list of the test in the
 end-to-end-testing instance replaces keys of CONFIG: the instance writes it to
@@ -43,7 +44,8 @@ import re
 import statistics
 import time
 
-from simpleran_e2e import INSTANCE_ROOT, SimpleranTestCase, unwrap
+from simpleran_e2e import (
+  INSTANCE_ROOT, SimpleranTestCase, disabled_parameters, unwrap)
 
 
 CONFIG = {
@@ -100,6 +102,13 @@ ENV_PARAMETER_FILE = 'SLAPOS_E2E_TEST_PARAMETER_FILE'
 KINDS = {
   'enb': ('ors-enb', 'enb-gnb'),
   'view': ('view', 'view'),
+}
+
+# parameters of an instance that does not exist yet, before the test disables
+# it: the view software type needs a cell
+NEW_INSTANCE_PARAMETERS = {
+  'enb': {},
+  'view': {'dl_earfcn': 300, 'bandwidth': 5},
 }
 
 # the enb publishes the view parameters of cell1 with this name
@@ -430,7 +439,7 @@ class SimpleRANRFTest(SimpleranTestCase):
 
   @classmethod
   def tearDownClass(cls):
-    cls.request_and_apply(cls.initial_requests())
+    cls.request_and_apply(cls.initial_requests(), check_promise=False)
     cls.report['end'] = now_utc().isoformat(timespec='seconds')
     cls.write_report()
     super().tearDownClass()
@@ -443,13 +452,13 @@ class SimpleRANRFTest(SimpleranTestCase):
 
   @classmethod
   def initial_requests(cls):
-    """initial_requests stops all the instances: the enb and the view of a
+    """initial_requests disables all the instances: the enb and the view of a
     side use the same SDR."""
-    return [cls.stop_request(side, kind)
+    return [cls.disable_request(side, kind)
             for side in cls.config['sides'] for kind in KINDS]
 
   @classmethod
-  def request_on(cls, side, kind, parameter_dict, state):
+  def request_on(cls, side, kind, parameter_dict):
     """request_on returns the request of the instance kind of side on the
     computer of side."""
     return {
@@ -459,16 +468,20 @@ class SimpleRANRFTest(SimpleranTestCase):
       'parameters': {'_': json.dumps(parameter_dict)},
       'shared': False,
       'computer_guid': cls.config['sides'][side]['computer_guid'],
-      'state': state,
+      'state': 'started',
     }
 
   @classmethod
-  def stop_request(cls, side, kind):
-    """stop_request returns the request for the stopped state. It keeps the
-    parameters of the instance."""
+  def disable_request(cls, side, kind):
+    """disable_request returns the request that stops the Amarisoft program of
+    the instance. It keeps the other parameters of the instance."""
     info = cls.get_instance(cls.name(side, kind))
-    return cls.request_on(side, kind,
-                          unwrap(info['parameters']) if info else {}, 'stopped')
+    if info:
+      parameter_dict = unwrap(info['parameters'])
+    else:
+      parameter_dict = NEW_INSTANCE_PARAMETERS[kind]
+    return cls.request_on(side, kind, disabled_parameters(
+      cls.config['software_url'], KINDS[kind][1], parameter_dict))
 
   def start_enb(self, side, cell):
     """start_enb starts the enb of side with cell in test mode, and returns
@@ -486,7 +499,7 @@ class SimpleRANRFTest(SimpleranTestCase):
       'management': dict({'xlog_enabled': False,
                           'check_core_network': False}, **s['enb']),
     }
-    request = self.request_on(side, 'enb', parameter_dict, 'started')
+    request = self.request_on(side, 'enb', parameter_dict)
     c = self.request_and_apply(request, check_promise=False)[request['name']]
     published = as_json(c.get('TEST-MODE.view-parameters') or '{}').get(ORS_CELL)
     self.assertTrue(published and same_cell(published, cell),
@@ -502,7 +515,7 @@ class SimpleRANRFTest(SimpleranTestCase):
                           name=name, **self.config['sides'][side]['view'])
     since = now_utc()
     c = self.request_and_apply(
-      self.request_on(side, 'view', parameter_dict, 'started'),
+      self.request_on(side, 'view', parameter_dict),
       check_promise=False)[name]
     return c, since
 
@@ -538,8 +551,9 @@ class SimpleRANRFTest(SimpleranTestCase):
       return result
 
     # the enb and the view of a side use the same SDR
-    self.request_and_apply([self.stop_request(tx, 'view'),
-                            self.stop_request(rx, 'enb')])
+    self.request_and_apply([self.disable_request(tx, 'view'),
+                            self.disable_request(rx, 'enb')],
+                           check_promise=False)
     view_parameters = self.start_enb(tx, cell)
     connection_dict, since = self.start_view(rx, view_parameters)
     version = connection_dict.get('amarisoft-version')

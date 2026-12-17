@@ -90,7 +90,11 @@ What a test does to each machine:
 1. It stops cron. A systemd timer starts cron again after 8 hours if the test is killed.
 2. It checks out `simpleran_commit` in `/opt/slapos-sr` and builds the software releases of the test. `/opt/slapos-sr`
    stays on this commit, without a branch. The test fails if a tracked file of `/opt/slapos-sr` has changes.
-3. It stops the other simpleran instances of the machine. They stay stopped after the test.
+3. It disables the Amarisoft programs of the other simpleran instances of the machine, with their parameters:
+   `enable_cell` of each cell for the `enb-gnb` and `test-model` software types, and `enable_amarisoft` for the other
+   software types. The instances stay started, and keep their other parameters. The Amarisoft programs stay disabled
+   after the test. The test also builds the software releases of these instances if they are in `/opt/slapos-sr`. It
+   fails if an Amarisoft program still runs.
 4. It starts the instances of the test. Then each request is processed at once, and the promises of the instance must
    pass.
 5. It starts cron again.
@@ -134,7 +138,7 @@ Before the test:
 - the computers of A and B can get the unpatched Amarisoft build, which supports the SDR100 boards;
 - no program other than simpleran instances uses the SDRs of the test.
 
-The instances stay in the stopped state after the test, for the next run.
+The instances stay after the test, for the next run. Their Amarisoft programs are disabled.
 
 Once your test is prepared, you have the option to input a URL and its corresponding md5sum as parameters. This will enable the end-to-end testing instance to automatically detect the test.
 
