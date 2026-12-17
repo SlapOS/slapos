@@ -770,10 +770,18 @@ class SimpleranTestCase(e2e.EndToEndTestCase):
     args = ['--force'] if force else []
     todo = dict(partition_dict)
     count = 0
+    previous_failed = ''
     while True:
       code, output = machine.process(list(todo), *args)
       count += 1
       args = []
+      failed = ', '.join(sorted(set(
+        '%s %s' % i for i in re.findall(
+          r"(\S+)\[[^]]*\]: Promise '([^']+)' failed", output))))
+      if failed != previous_failed:
+        cls.logger.info('%s: run %d, failed promises: %s', guid, count,
+                        failed or 'none')
+        previous_failed = failed
       if code not in (SLAPGRID_SUCCESS, SLAPGRID_PROMISE_FAIL):
         raise RuntimeError('%s: slapos node instance: exit code %s\n%s' % (
           guid, code, output[-4000:]))
@@ -873,11 +881,15 @@ class DownloadAmarisoftTest:
       self.assertNotRegex(text, r'(?m)^(Traceback|Error)',
                           '%s: download-amarisoft failed' % partition)
 
-  def _check_promises(self, code_dict):
+  def _check_promises(self, code_dict, request_list):
+    """_check_promises waits until the promises pass: after an installation,
+    the frontends can fail for a short time."""
     for guid, (code, output) in code_dict.items():
-      self.assertEqual(code, SLAPGRID_SUCCESS,
-                       '%s: slapos node instance: exit code %s\n%s' % (
-                         guid, code, output[-3000:]))
+      self.assertIn(code, (SLAPGRID_SUCCESS, SLAPGRID_PROMISE_FAIL),
+                    '%s: slapos node instance: exit code %s\n%s' % (
+                      guid, code, output[-3000:]))
+    if any(code for code, _ in code_dict.values()):
+      self.request_and_apply(request_list, force=True)
 
   def _restore(self, request_list, partition_list):
     self.logger.info('The installation failed: restore %s', ', '.join(
@@ -960,7 +972,7 @@ class DownloadAmarisoftTest:
   def test_download_amarisoft_2_no_restart(self):
     """slapos node instance does not restart the Amarisoft programs, and does
     not replace the programs and the licenses."""
-    _, partition_list = self._setup_download_amarisoft()
+    request_list, partition_list = self._setup_download_amarisoft()
     for _, machine, partition in partition_list:
       machine.wait_download(partition)
     self._check_programs_run(partition_list)
@@ -969,7 +981,7 @@ class DownloadAmarisoftTest:
       time.sleep(self.force_interval)
       code_dict, log_dict = self._process(partition_list)
       self._check_log(log_dict)
-      self._check_promises(code_dict)
+      self._check_promises(code_dict, request_list)
       self.assertEqual(self._state(partition_list), state,
                        'changed by slapos node instance, run %d' % (i + 1))
 
@@ -977,7 +989,7 @@ class DownloadAmarisoftTest:
     """One hour after the download, the script looks for a new version. It
     downloads nothing if there is no new version, and then waits one hour
     again."""
-    _, partition_list = self._setup_download_amarisoft()
+    request_list, partition_list = self._setup_download_amarisoft()
     for _, machine, partition in partition_list:
       machine.wait_download(partition)
     state = self._state(partition_list)
@@ -988,7 +1000,7 @@ class DownloadAmarisoftTest:
           INSTANCE_ROOT, partition))
     code_dict, log_dict = self._process(partition_list)
     self._check_log(log_dict)
-    self._check_promises(code_dict)
+    self._check_promises(code_dict, request_list)
     self.assertEqual(self._state(partition_list), state,
                      'download without new version')
     for _, machine, partition in partition_list:
@@ -1001,7 +1013,7 @@ class DownloadAmarisoftTest:
   def test_download_amarisoft_4_power_cut(self):
     """The script repairs the directories that a power cut leaves between the
     two renames that install a new version."""
-    _, partition_list = self._setup_download_amarisoft()
+    request_list, partition_list = self._setup_download_amarisoft()
     for _, machine, partition in partition_list:
       machine.wait_download(partition)
     state = self._state(partition_list)
@@ -1020,6 +1032,6 @@ class DownloadAmarisoftTest:
       self._check_no_temporary_file(machine, partition)
     code_dict, log_dict = self._process(partition_list)
     self._check_log(log_dict)
-    self._check_promises(code_dict)
+    self._check_promises(code_dict, request_list)
     self.assertEqual(self._state(partition_list), state,
                      'changed after a power cut')
