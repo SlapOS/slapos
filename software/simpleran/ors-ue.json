@@ -27,6 +27,9 @@
       "title": "Disable SDR",
       "description": "Disables radio",
       "type": "boolean"
+    },
+    "enable_amarisoft": {
+      "$ref": "instance-enb-input-schema.json#/properties/enable_amarisoft"
     }
   }
 }

@@ -4,13 +4,16 @@
 {#- parameters with their defaults, and the values that lteview and
     view-measure need (testmode.py) #}
 {%- set slapparameter_dict = testmode.view_config(slapparameter_dict, my_ipv6) %}
+{%- set enable_amarisoft = slapparameter_dict.get('enable_amarisoft', True) %}
 
 [buildout]
 parts =
   directory
   lte-view-config
+{%- if enable_amarisoft %}
   lte-view-service
   check-websocket.py
+{%- endif %}
   nginx-launcher
   nginx-graceful
   certificate-authority-service
@@ -18,7 +21,7 @@ parts =
   frontend-urlparse
   view-measure
   logrotate-entry-view
-{%- if slapparameter_dict.measure_period > 0 %}
+{%- if slapparameter_dict.measure_period > 0 and enable_amarisoft %}
   view-measure-service
 {%- endif %}
   monitor-base

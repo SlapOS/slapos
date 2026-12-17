@@ -152,6 +152,9 @@
     "amarisoft_version": {
       "$ref": "instance-enb-input-schema.json#/properties/amarisoft_version"
     },
+    "enable_amarisoft": {
+      "$ref": "instance-enb-input-schema.json#/properties/enable_amarisoft"
+    },
     "monitor-interface-url": {
       "$ref": "instance-ors-enb-gnb-input-schema.json#/properties/monitor-interface-url"
     }

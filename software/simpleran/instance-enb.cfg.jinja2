@@ -51,6 +51,9 @@
 {%- endfor %}
 {%- do slapparameter_dict.update({"com_url": slapparameter_dict.com_addr + ":" + str(slapparameter_dict.com_ws_port)}) %}
 {%- set B = xbuildout.encode %}
+{#- without Amarisoft program, do not run the services and the promises that
+    use its remote API #}
+{%- set enable_amarisoft = slapparameter_dict.get('enable_amarisoft', True) %}
 
 
 [buildout]
@@ -62,7 +65,7 @@ parts =
   enb-service
   enb-rotate-service
   run-publish-buildout
-{%- if slapparameter_dict.xlog_enabled %}
+{%- if slapparameter_dict.xlog_enabled and enable_amarisoft %}
   xamari-xlog-service
 {%- endif %}
   request-wendelin-telecom-shared
@@ -71,16 +74,20 @@ parts =
   check-xlog-fluentbit-forward-host.py
   check-xlog-fluentbit-health.py
 {%- endif %}
-{%- if slapparameter_dict.get('gps_sync', False) %}
+{%- if slapparameter_dict.get('gps_sync', False) and enable_amarisoft %}
   check-gps-lock.py
 {%- endif %}
   nginx-launcher
   nginx-graceful
+{%- if enable_amarisoft %}
   check-baseband-latency.py
-{%- if slapparameter_dict.check_core_network %}
+{%-   if slapparameter_dict.check_core_network %}
   check-core-network.py
+{%-   endif %}
 {%- endif %}
+{%- if enable_amarisoft or slapparameter_dict.get('error') %}
   check-configuration-error.py
+{%- endif %}
   monitor-base
   ${:extra-parts}
 
@@ -261,6 +268,9 @@ ws-url = ws://{{ slapparameter_dict.com_url }}
 ws-password = ${websocket-password:passwd}
 {%- if slapparameter_dict.get('error') %}
 error = {{ slapparameter_dict.get('error') }}
+{%- endif %}
+{%- if not enable_amarisoft %}
+disabled = true
 {%- endif %}
 script-path = {{ amarisoft_wrapper }}
 amarisoft-config-file = ${enb-config:output}
