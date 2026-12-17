@@ -1562,6 +1562,8 @@ if sr_type == 'view':
     options['sdr100'] = "1" if config.get('sdr100', False) else "0"
 
 if sr_type == 'core-network':
+    # The core network does not use the SDR board: it needs the unpatched build
+    options['sdr100'] = "1"
     gtp_localhost_addr = '127.0.1.100'
     config.update(
         {
