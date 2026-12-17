@@ -53,10 +53,13 @@ A promise reports a failing DNS resolver of the frontend node
 
 The promise ``backend-haproxy-resolver.py`` fails when most DNS queries of
 backend-haproxy to a nameserver of ``/etc/resolv.conf`` got no answer or an
-error in the last 5 minutes, or when the node has no nameserver. Its message
-names the nameserver and the kinds of failures, so that backends failing
-because the resolver of the node fails are not taken for a problem of the
-backends or of haproxy.
+error in the last 5 minutes, or when the node has no nameserver. An answer
+without a record of the queried type, as for a name with only an IPv6
+address, is an answer and not an error. The message names the nameserver and
+the kinds of failures, so that backends failing because the resolver of the
+node fails are not taken for a problem of the backends or of haproxy. When
+backend-haproxy resolves more than 500 backend hostnames, the message also
+says that its own queries can overload the resolver.
 (`!2337 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2337>`__)
 
 backend-haproxy keeps backend addresses across reloads and restarts
