@@ -2,7 +2,7 @@ import hashlib
 import hmac
 import json
 import time
-from simpleran_e2e import SimpleranTestCase
+from simpleran_e2e import DownloadAmarisoftTest, SimpleranTestCase
 from websocket import create_connection
 from websocket import _exceptions
 
@@ -33,7 +33,7 @@ NR_N_RB = {
 }
 
 
-class ORSHardwareTest(SimpleranTestCase):
+class ORSHardwareTest(DownloadAmarisoftTest, SimpleranTestCase):
 
     required_parameters = SimpleranTestCase.required_parameters + (
         "ors_name", "computer_guid", "software_url", "enb_gnb_instance_name",
@@ -323,6 +323,9 @@ class ORSHardwareTest(SimpleranTestCase):
         self.check_running(len(cells))
 
     # Tests
+
+    def download_amarisoft_requests(self):
+        return self.initial_requests()
 
     def lte_capable(self, i):
         # NR-only bands (N77, N78, N79...) have no LTE equivalent
