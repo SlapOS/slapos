@@ -192,13 +192,14 @@ class Machine:
     """stop_cron stops cron, and waits until no slapos node command runs.
 
     A timer starts cron again if the test process is killed."""
+    # the midnight rebuild stops cron, and starts cron again at its end: the
+    # state of cron is correct only after the rebuild
+    self.check('touch %s; flock %s true' % (REBUILD_LOCK, REBUILD_LOCK),
+               timeout=BUILD_TIMEOUT)
     timer_active = not self.run(
       'systemctl is-active --quiet %s.timer' % CRON_TIMER)[0]
     cron_active = not self.run('systemctl is-active --quiet cron.service')[0]
     self.restore_cron = timer_active or cron_active
-    # the midnight rebuild starts cron again at its end
-    self.check('touch %s; flock %s true' % (REBUILD_LOCK, REBUILD_LOCK),
-               timeout=BUILD_TIMEOUT)
     if self.restore_cron:
       self._remove_cron_timer()
       self.check('systemd-run --quiet --unit=%s --on-active=%s '
