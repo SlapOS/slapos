@@ -43,6 +43,7 @@ import re
 import struct
 import subprocess
 import urllib.parse
+from unittest import mock
 import yaml
 import pcpp
 import xmltodict
@@ -612,7 +613,8 @@ class Sunwave4:
 
 
 # instantiate eNB tests
-class TestENB_SDR4        (ENBTestCase4, SDR4):         pass
+class TestENB_SDR4        (EnableAmarisoftTest, ENBTestCase4, SDR4):
+  amarisoft_services = ('lteenb-service-',)
 class TestENB_Sunwave4    (ENBTestCase4, Sunwave4):     pass
 # class TestENB_RUMultiType4(ENBTestCase4, RUMultiType4): pass
 
@@ -738,7 +740,8 @@ class UEsimTestCase4(RFTestCase4):
 
 
 # instantiate UEsim tests
-class TestUEsim_SDR4        (UEsimTestCase4, SDR4):         pass
+class TestUEsim_SDR4        (EnableAmarisoftTest, UEsimTestCase4, SDR4):
+  amarisoft_services = ('lte-ue-',)
 class TestUEsim_Sunwave4    (UEsimTestCase4, Sunwave4):     pass
 # class TestUEsim_RUMultiType4(UEsimTestCase4, RUMultiType4): pass
 
@@ -846,7 +849,9 @@ class TestENB_TestModeLTE(TestENB_TestMode):
 # TestView verifies the lteview configuration of the view software type.
 # lteview of a cell in test mode on n74, 15 MHz: the defaults follow the
 # defaults of the NR cell (see test_enb_cfg_cell for ssb_nr_arfcn).
-class TestView(AmariTestCase):
+class TestView(EnableAmarisoftTest, AmariTestCase):
+  amarisoft_services = ('lte-view-',)
+
   @classmethod
   def getInstanceSoftwareType(cls):
     return "view"
@@ -1130,6 +1135,40 @@ def assertExec(t, path, binary):
   with open(path, 'r') as f:
     last_line = f.read().strip().splitlines()[-1]
   t.assertRegex(last_line, r'^exec \S+/%s ' % binary)
+
+
+# EnableAmarisoftTest verifies that the parameters of disabled_parameters stop
+# the Amarisoft programs of the instance, without an error, and that the
+# programs start again with the initial parameters.
+class EnableAmarisoftTest:
+  amarisoft_services = ()   # prefixes of the supervisord program names
+
+  @classmethod
+  def disabled_parameters(cls, param):
+    return dict(param, enable_amarisoft=False)
+
+  def _amarisoftPrograms(t):
+    with t.slap.instance_supervisor_rpc as supervisor:
+      return [p['name'] for p in supervisor.getAllProcessInfo()
+              if p['name'].startswith(t.amarisoft_services)]
+
+  def test_enable_amarisoft(t):
+    t.assertEqual(len(t._amarisoftPrograms()), len(t.amarisoft_services))
+    param = json.loads(t.getInstanceParameterDict()['_'])
+    disabled = {'_': json.dumps(t.disabled_parameters(param))}
+    try:
+      with mock.patch.object(type(t), 'getInstanceParameterDict',
+                             return_value=disabled):
+        t.requestDefaultInstance()
+        # the promises pass
+        t.waitForInstance()
+        t.assertEqual(t._amarisoftPrograms(), [])
+        conn = t.requestDefaultInstance().getConnectionParameterDict()
+        t.assertNotIn('0-ERROR.amarisoft', json.loads(conn['_']))
+    finally:
+      t.requestDefaultInstance()
+      t.waitForInstance()
+    t.assertEqual(len(t._amarisoftPrograms()), len(t.amarisoft_services))
 
 
 # yamlpp_load loads yaml config file after preprocessing it.
