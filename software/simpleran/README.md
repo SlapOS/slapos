@@ -34,11 +34,10 @@ Simpleran SR needs:
 
 | Path                               | Use                      | How to remove (if possible )             |
 |------------------------------------|--------------------------|------------------------------------------|
-| /opt/amarisoft/init-sdr            | Init SDR driver          |                                          |
-| /opt/amarisoft/get-amarisoft-info  | Get amarisoft info       |                                          |
-| /opt/amarisoft/rm-tmp-lte          | Remove files in /tmp     | Configure amarisoft to disable this lock |
-| /opt/amarisoft/init-enb            | Set performance governor | Do it in playbook                        |
-| /opt/amarisoft/init-ue             |                          | Do it in playbook                        |
-| /opt/amarisoft/init-mme            |                          | Do it in playbook                        |
-| /opt/sdr/get-sdr-info              | Get SDR info             |                                          |
+| /opt/simpleran/init-sdr            | Init SDR driver          |                                          |
+| /opt/simpleran/rm-tmp-lte          | Remove files in /tmp     | Configure amarisoft to disable this lock |
+| /opt/simpleran/init-enb            | Set performance governor | Do it in playbook                        |
+| /opt/simpleran/init-ue             |                          | Do it in playbook                        |
+| /opt/simpleran/init-mme            |                          | Do it in playbook                        |
+| /opt/simpleran/get-sdr-info        | Get SDR info             |                                          |
 | /opt/simpleran/format-ims          | Format IMS slaptun       | Do it in slapformat                      |
