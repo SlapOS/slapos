@@ -228,6 +228,12 @@ publish-NODEB.peer-cell-list = {{ B(dumps(ipeercell_dict.keys() | sort)) }}
 publish-URL.monitor-base = ${monitor-publish-connection-information:monitor-base-url}
 publish-URL.monitor-setup = ${monitor-publish-connection-information:monitor-setup-url}
 publish-URL.monitor-gadget = ${:publish-URL.monitor-base}/gadget/software.cfg.html
+{#- request parameters of the view software type for the cells in test mode,
+    by cell reference #}
+{%- set view_parameter_dict = testmode.view_parameter_dict(rulib.icell_dict) %}
+{%- if view_parameter_dict %}
+publish-TEST-MODE.view-parameters = {{ dumps(json_module.dumps(view_parameter_dict, sort_keys=True)) }}
+{%- endif %}
 {%- if slapparameter_dict.xlog_enabled %}
 publish-URL.wendelin-fluentbit-tag = ${xlog-fluentbit-tag:xlog-fluentbit-tag}
 publish-URL.wendelin = https://wendelin.rapid.space/
@@ -434,6 +440,7 @@ import-list =
     rawfile slaplte.jinja2 {{ slaplte_template }}
 extra-context =
     import json_module json
+    import testmode testmode
     key iru_dict       :iru_dict
     key icell_dict     :icell_dict
     key ipeer_dict     :ipeer_dict

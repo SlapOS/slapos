@@ -26,12 +26,14 @@
 ##############################################################################
 
 import os
+import copy
 import json
 import glob
 import requests
 import netaddr
+import subprocess
 
-from test import yamlpp_load
+from test import yamlpp_load, assertNoAmarisoftInit, ENB_COM_WS_PORT, VIEW_COM_WS_PORT
 
 from slapos.testing.testcase import makeModuleSetUpAndTestCaseClass
 
@@ -237,8 +239,8 @@ gnb_param_dict_coreset0['cell1'].update({
 for d in [enb_param_dict, gnb_param_dict1, gnb_param_dict2, gnb_param_dict_redcap, gnb_param_dict_coreset0]:
     d['testing']  = True
     d['lte_mock'] = True
-    # a real lteenb on the test node can use the default com_ws_port 9001
-    d['com_ws_port'] = 9101
+    # see free_port in test.py
+    d['com_ws_port'] = ENB_COM_WS_PORT
 
 def load_yaml_conf(slap, name):
     conf_file = glob.glob(os.path.join(
@@ -460,6 +462,107 @@ class TestGNBParametersCoreset0(ORSTestCase):
     connection_parameters = self.computer_partition.getConnectionParameterDict()
     connection_parameters = json.loads(connection_parameters['_'])
     self.assertEqual(connection_parameters['RADIO.ssb-nr-arfcn'], '379970')
+
+
+class TestGNBTestMode(ORSTestCase):
+  @classmethod
+  def getInstanceParameterDict(cls):
+    param_dict = copy.deepcopy(gnb_param_dict1)
+    param_dict['cell1']['test_mode'] = {'enabled': True}
+    return {'_': json.dumps(param_dict)}
+  @classmethod
+  def getInstanceSoftwareType(cls):
+    return "enb-gnb"
+  def test_gnb_conf(self):
+
+    conf = load_yaml_conf(self.slap, 'enb')
+
+    cell = conf['nr_cell_list'][0]
+    self.assertEqual(cell['test_mode'], {'type': 'pdsch', 'random_data': False, 'rnti': 256})
+    # 40 MHz with 30 kHz subcarrier spacing: 106 RBs
+    self.assertEqual(cell['pdsch']['fixed_rb_alloc'], True)
+    self.assertEqual(cell['pdsch']['rb_start'], 0)
+    self.assertEqual(cell['pdsch']['mcs_table'], 'qam256')
+    self.assertEqual(cell['pdsch']['l_crb'], 106)
+    self.assertEqual(cell['pdsch']['mcs'], 28)
+    self.assertEqual(cell['pdsch']['start_symb'], 2)
+
+  # the enb publishes the request parameters of the view software type for
+  # the cell in test mode: one entry per slot, no PDSCH in S and U slots
+  def test_published_view_parameters(self):
+    conn = json.loads(self.computer_partition.getConnectionParameterDict()['_'])
+    view = json.loads(conn['TEST-MODE.view-parameters'])['CELL0']
+    d = [0, 52, 54, 52]
+    self.assertEqual(view['start_symb'], 2)
+    # the cell sets ssb_nr_arfcn: the view uses it
+    self.assertEqual(view['ssb_nr_arfcn'], gnb_param_dict1['cell1']['ssb_nr_arfcn'])
+    self.assertEqual(view['prb_range'], [d, d, [], [], [], [], [], [], [], []] * 2)
+
+# TestORSView requests the view software type of the ORS software release with
+# the view parameters that TestGNBTestMode publishes for CELL0. The uplink of
+# an ORS is measured by the view of this ORS.
+class TestORSView(ORSTestCase):
+  @classmethod
+  def getInstanceParameterDict(cls):
+    d = [0, 52, 54, 52]
+    return {'_': json.dumps({
+      'testing':            True,
+      'lte_mock':           True,
+      'websocket_url_ipv6': False,
+      'com_ws_port':        VIEW_COM_WS_PORT,
+      'nr_band':            39,
+      'dl_nr_arfcn':        378000,
+      'bandwidth':          40,
+      'subcarrier_spacing': 30,
+      'ssb_nr_arfcn':       378030,
+      'ssb_pos_bitmap':     '10000000',
+      'ssb_period':         20,
+      'dmrs_type_a_pos':    2,
+      'start_symb':         2,
+      'prb_range':          [d, d, [], [], [], [], [], [], [], []] * 2,
+    })}
+  @classmethod
+  def getInstanceSoftwareType(cls):
+    return "view"
+
+  def ipath(self, path):
+    return os.path.join(self.computer_partition_root_path, path)
+
+  def test_view_cfg(self):
+    conf = yamlpp_load(self.ipath('var/view.cfg'))
+    d = [0, 52, 54, 52]
+    self.assertEqual(conf['com_addr'], '127.0.1.2:%d' % VIEW_COM_WS_PORT)
+    self.assertEqual(conf['rf_driver'], {'name': 'sdr', 'args': 'dev0=/dev/sdr0'})
+    self.assertEqual(conf['type'], 'nr')
+    self.assertEqual(conf['freq'], 1890.0)
+    self.assertEqual(conf['bandwidth'], 40)
+    self.assertEqual(conf['subcarrier_spacing'], 30)
+    self.assertEqual(conf['ssb_nr_arfcn'], 378030)
+    # n39 is a TDD band: the SSB of 30 kHz uses the case C pattern
+    self.assertEqual(conf['ssb_case_c'], True)
+    self.assertEqual(conf['start_symb'], 2)
+    self.assertEqual(conf['prb_range'], [d, d, [], [], [], [], [], [], [], []] * 2)
+
+  def test_view_published(self):
+    conn = json.loads(self.computer_partition.getConnectionParameterDict()['_'])
+    self.assertEqual(conn['websocket-url'], 'ws://127.0.1.2:%d' % VIEW_COM_WS_PORT)
+    self.assertEqual(conn['cell-type'], 'nr')
+    self.assertEqual(conn['ssb-nr-arfcn'], '378030')
+
+  # the ORS boards use the patched Amarisoft build: sdr100 is false
+  def test_view_download_amarisoft(self):
+    with open(self.ipath('etc/run/download-amarisoft')) as f:
+      args = f.read().split()
+    self.assertEqual(args[-3:], ['0', 'view', '"$@"'])
+
+  def test_view_sh_wrapper_mock(self):
+    assertNoAmarisoftInit(self, self.ipath('bin/lte-view-sh-wrapper'))
+
+  # view-measure measures the cell through the remote API of the lteview mock
+  def test_view_measure_mock(self):
+    conn = json.loads(self.computer_partition.getConnectionParameterDict()['_'])
+    record = json.loads(subprocess.check_output([conn['measure-command']]))
+    self.assertTrue(record['locked'], record)
 
 
 class TestCoreNetworkParameters(ORSTestCase):

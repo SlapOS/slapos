@@ -254,8 +254,10 @@ hash-existing-files = ${buildout:directory}/software_release/buildout.cfg
 # Reserves the key id of a slave or of the master. Only a valid key id is
 # stored, so a failed reservation is retried at the next run. An existing file
 # which is not a valid key id, like an empty one, is reserved again.
+# The reservation runs when the section is initialised, before auth-random
+# reads the file, so that a new key id is published in the same run.
 [auth-random-generate]
-recipe = plone.recipe.command
+recipe = slapos.recipe.build
 file = ${directory:reservation}/${:_buildout_section_name_}
 command =
   valid () { [ -s "$1" ] && [ "$(wc -l < "$1")" -eq 0 ] && grep -qx '[a-z0-9]\{32\}' "$1"; }
@@ -263,7 +265,12 @@ command =
   rm -f ${:file}.tmp
   {{ software_parameter_dict['curl'] }}/bin/curl -s -f -g -X POST https://[${kedifa-config:ip}]:${kedifa-config:port}/reserve-id --cert ${kedifa-config:certificate} --cacert ${kedifa-config:ca-certificate} -o ${:file}.tmp && valid ${:file}.tmp && mv -f ${:file}.tmp ${:file}
   rm -f ${:file}.tmp
-update-command = ${:command}
+init =
+  import os
+  import subprocess
+  # protect against early init: the directory is created at install
+  if os.path.isdir(os.path.dirname(options['file'])):
+    subprocess.call(['sh', '-c', options['command']])
 
 # Publish KeDiFa configuration for upload and download for each slave
 {%- set slave_kedifa_information = {} -%}

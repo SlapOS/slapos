@@ -179,7 +179,10 @@ revision     = sys.argv[4]
 fpga_version = sys.argv[5]
 sdr100       = sys.argv[6] == "1"
 product      = \
-  {"core-network": "ltemme", "enb": "lteenb", "enb-gnb": "lteenb", "gnb": "lteenb", "ue": "lteue"}[sys.argv[7]]
+  {"core-network": "ltemme", "enb": "lteenb", "enb-gnb": "lteenb", "gnb": "lteenb", "ue": "lteue",
+   "view": "lteview"}[sys.argv[7]]
+# lteview runs with an lteenb or an lteue license
+license_product_list = ["lteenb", "lteue"] if product == "lteview" else [product]
 amarisoft_path = install_dir / f'{version}.{revision}'
 fpga_path      = install_dir / f'fpga-{fpga_version}.{version}.{revision}'
 amarisoft_license_dir = install_dir / 'amarisoft-licenses'
@@ -207,19 +210,21 @@ try:
 except FileNotFoundError as e:
     has_license = False
 
-license_list = [license for license in \
-  os.listdir(amarisoft_license_dir) if re.match(product + r"-[0-9]*.[0-9]{4}-[0-9]{2}-[0-9]{2}.key", license)]
-if not has_license:
-    # Delete non working licenses
-    for f in license_list:
-        os.remove(amarisoft_license_dir / f)
-    last_license_timestamp, last_license_expiration = 0, '0000-00-00'
-else:
-    # Check current Amarisoft licenses
-    try:
-        last_license_timestamp, last_license_expiration = sorted([license.split(f"{product}-")[1].split('.key')[0].split('.') for license in license_list])[0]
-    except IndexError:
-        last_license_timestamp, last_license_expiration = 0, '0000-00-00'
+last_license_dict = {}
+for license_product in license_product_list:
+    license_list = [license for license in \
+      os.listdir(amarisoft_license_dir) if re.match(license_product + r"-[0-9]*.[0-9]{4}-[0-9]{2}-[0-9]{2}.key", license)]
+    if not has_license:
+        # Delete non working licenses
+        for f in license_list:
+            os.remove(amarisoft_license_dir / f)
+        last_license_dict[license_product] = 0, '0000-00-00'
+    else:
+        # Check current Amarisoft licenses
+        try:
+            last_license_dict[license_product] = sorted([license.split(f"{license_product}-")[1].split('.key')[0].split('.') for license in license_list])[0]
+        except IndexError:
+            last_license_dict[license_product] = 0, '0000-00-00'
 
 # Check current Amarisoft binary and FPGA timestamp
 current_amarisoft_timestamp = read_timestamp(amarisoft_path / 'timestamp')
@@ -253,38 +258,44 @@ if check_amarisoft or check_fpga or (not has_license):
 
     if not has_license:
         log(f'Check for Amarisoft licenses')
-        # Download new amarisoft licenses
-        meta = [
-          f'cn=="{cn}"',
-          f'timestamp>>"{last_license_timestamp}"',
-          f'expiration>="{version}"',
-        ]
-        license_data_list = shacache_list(nc, meta, f'key-private:{product}')
-        if license_data_list:
-            license_expiration = license_data_list[0].get('expiration')
-            license_timestamp  = license_data_list[0].get('timestamp')
-            encrypted_amarisoft_license = nc.download(license_data_list[0]['sha512']).read()
-            log(f'Decrypting Amarisoft license')
-            amarisoft_license = run(f'openssl pkeyutl -decrypt -inkey {key_dir}/{cn}.key',
-              text=False, input=encrypted_amarisoft_license).stdout
-            license_path = amarisoft_license_dir / f'{product}-{license_timestamp}.{license_expiration}.key'
-            atomic_write(license_path, amarisoft_license)
-        else:
-            # Backwards compatibility when key is in /opt/amarisoft/.amarisoft and not in shacache
-            opt_license_path = f'/opt/amarisoft/.amarisoft/{product}.key'
-            license_timestamp = int(time.time())
-            try:
-                with open(opt_license_path, 'r') as f:
-                    f.seek(260)
-                    for l in f:
-                        if l.startswith('version='):
-                            license_expiration = l.split('=')[1].strip()
-                if license_expiration > last_license_expiration:
-                    license_path = amarisoft_license_dir / f'{product}-{license_timestamp}.{license_expiration}.key'
-                    with open(opt_license_path, 'rb') as opt_license:
-                        atomic_write(license_path, opt_license.read())
-            except FileNotFoundError as e:
-                pass
+        for license_product in license_product_list:
+            last_license_timestamp, last_license_expiration = last_license_dict[license_product]
+            license_path = None
+            # Download new amarisoft licenses
+            meta = [
+              f'cn=="{cn}"',
+              f'timestamp>>"{last_license_timestamp}"',
+              f'expiration>="{version}"',
+            ]
+            license_data_list = shacache_list(nc, meta, f'key-private:{license_product}')
+            if license_data_list:
+                license_expiration = license_data_list[0].get('expiration')
+                license_timestamp  = license_data_list[0].get('timestamp')
+                encrypted_amarisoft_license = nc.download(license_data_list[0]['sha512']).read()
+                log(f'Decrypting Amarisoft license')
+                amarisoft_license = run(f'openssl pkeyutl -decrypt -inkey {key_dir}/{cn}.key',
+                  text=False, input=encrypted_amarisoft_license).stdout
+                license_path = amarisoft_license_dir / f'{license_product}-{license_timestamp}.{license_expiration}.key'
+                atomic_write(license_path, amarisoft_license)
+            else:
+                # Backwards compatibility when key is in /opt/amarisoft/.amarisoft and not in shacache
+                opt_license_path = f'/opt/amarisoft/.amarisoft/{license_product}.key'
+                license_timestamp = int(time.time())
+                try:
+                    with open(opt_license_path, 'r') as f:
+                        f.seek(260)
+                        for l in f:
+                            if l.startswith('version='):
+                                license_expiration = l.split('=')[1].strip()
+                    if license_expiration > last_license_expiration:
+                        license_path = amarisoft_license_dir / f'{license_product}-{license_timestamp}.{license_expiration}.key'
+                        with open(opt_license_path, 'rb') as opt_license:
+                            atomic_write(license_path, opt_license.read())
+                except FileNotFoundError as e:
+                    pass
+            # Stop at the first license product that gives a license
+            if license_path:
+                break
 
     if check_amarisoft or check_fpga:
 
@@ -344,6 +355,11 @@ if check_amarisoft or check_fpga or (not has_license):
                                   f'{version}/ltewww-{version}.tar.gz'       ,
                                   f'{version}/trx_sdr-linux-{version}.tar.gz',
                                 ]
+                            elif product == "lteview":
+                                product_list = [
+                                  f'{version}/lteview-linux-{version}.tar.gz',
+                                  f'{version}/trx_sdr-linux-{version}.tar.gz',
+                                ]
                             if member.isfile() and member.name in product_list:
                                 fobj = tar.extractfile(member)
                                 with tarfile.open(fileobj=fobj) as subtar:
@@ -367,8 +383,11 @@ if check_amarisoft or check_fpga or (not has_license):
                         os.symlink(f'{product}-linux-{version}', f'{tmpdir}/{product[3:]}')
                         os.symlink(f'ltewww-{version}'         , f'{tmpdir}/www'          )
                         os.symlink(f'trx_sdr-linux-{version}'  , f'{tmpdir}/trx_sdr'      )
+                    elif product == "lteview":
+                        os.symlink(f'lteview-linux-{version}'  , f'{tmpdir}/view'         )
+                        os.symlink(f'trx_sdr-linux-{version}'  , f'{tmpdir}/trx_sdr'      )
 
-                    if product in ["lteenb", "lteue"]:
+                    if product in ["lteenb", "lteue", "lteview"]:
                         log(f'Copying Amarisoft libraries')
                         run(f'cp {tmpdir}/trx_sdr/*.so* {tmpdir}/{product[3:]}/')
 
@@ -418,3 +437,5 @@ elif product == "lteue":
     set_cap(f'{amarisoft_path}/ue/lteue-avx2',   ['cap_sys_nice'])
 elif product == "ltemme":
     set_cap(f'{amarisoft_path}/mme/lteims',      ['cap_sys_admin', 'cap_net_raw'])
+elif product == "lteview":
+    set_cap(f'{amarisoft_path}/view/lteview',    ['cap_sys_nice'])

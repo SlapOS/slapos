@@ -20,6 +20,33 @@ Unreleased
 
 Changes on ``master`` since 1.0.531 (`compare <https://lab.nexedi.com/nexedi/slapos/-/compare/1.0.531...master>`__).
 
+The master partition waits for kedifa without reporting an error
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The promises ``slave-key-download-url-ready-promise``,
+``master-key-upload-url-ready-promise``,
+``master-key-generate-auth-url-ready-promise`` and
+``master-key-download-url-ready-promise`` of the master partition, and their
+anomaly promises, are removed. They failed until the kedifa partition
+published a real key URL, after a slave was added or on a new cluster, and
+the error opened a ticket for a state which heals itself. The SlapOS Master
+processes the master partition again each time kedifa publishes new
+connection parameters, so the URLs reach the frontends without a failing
+promise. A key URL which stays not ready is still reported by the
+``promise-key-download-url-ready`` promise of the frontend partitions.
+(`!2348 <https://lab.nexedi.com/nexedi/slapos/-/merge_requests/2348>`__)
+
+A new slave gets its key URLs one kedifa run earlier
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+**[operator]**
+
+The kedifa partition reserves the key id of a new slave and publishes the key
+URLs of the slave in the same run. Before, the first run published
+``NotReadyYet`` and only the next run published the real URLs. The
+``promise-kedifa-auth-ready`` promise of the kedifa partition now fails for one
+kedifa run less after a slave is added.
+
 A promise reports a failing DNS resolver of the frontend node
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 **[operator]**

@@ -384,7 +384,11 @@
       p_a: {{ {4: -6, 2: -3}.get(ru.n_antenna_dl, 0) }},
       p_b: -1,
     },
-{%- if "fixed_mcs" in cell %}
+{%- if testmode.enabled(cell) %}
+    {#- MCS 25 of the 64QAM table, as E-TM3.1 and enb-tm-pdsch.cfg of lteenb #}
+    dl_256qam: false,
+    pdsch_mcs: 25,
+{%- elif "fixed_mcs" in cell %}
     pusch_mcs: {{ cell.fixed_mcs_uplink }},
     pdsch_mcs: {{ cell.fixed_mcs_downlink }},
 {%- endif %}
@@ -465,6 +469,13 @@
         si_periodicity: 16,
       },
     ],
+{%- if testmode.enabled(cell) %}
+    test_mode: {
+      type: "pdsch",
+      pdsch_retx: false,
+      rnti: {{ cell.test_mode.get('rnti', 256) }},
+    },
+{%- endif %}
     },
     {%- endfor %}
 {%- endif %}
@@ -803,7 +814,7 @@
           {{ {'NIA1 (Snow 3G)': 1, 'NIA2 (128 bit AES)': 2, 'NIA3 (ZUC)': 3}[algo] }}, 
 {%-   endfor -%}
         ],
-        dmrs_type_a_pos: {{ 3  if cell.bandwidth == 3  else 2 }},
+        dmrs_type_a_pos: {{ testmode.nr_dmrs_type_a_pos(cell.bandwidth) }},
         // Handover
 {{-     handover_config(cell_ref) }}
         // Carrier Aggregation: NR + NR
@@ -935,6 +946,9 @@
          },
 {%-       endif %}
 {%-     endif %}
+{#-     no CSI-RS in test mode: CSI-RS and TRS resource elements would fall
+        inside the test PDSCH, as in gnb-tm-pdsch.cfg of lteenb #}
+{%-     if not testmode.enabled(cell) %}
         csi_rs: {
           resource_auto: {
 {%-     for param in cell.get('csi_rs', {}).get('resource_auto', {}) %}
@@ -965,6 +979,7 @@
 {%-     endif %}
           ],
         },
+{%-     endif %}
         prach: {
           preamble_received_target_power: -110,
           preamble_trans_max: 7,
@@ -1035,11 +1050,25 @@
 {%-     endif %}
         },
         pdsch: {
+{%-     if testmode.enabled(cell) %}
+          {#- MCS 28 of the 256QAM table, as gnb-tm-pdsch.cfg of lteenb #}
+          mcs_table: "qam256",
+          fixed_rb_alloc: true,
+          rb_start: 0,
+{%-       if 'n_rb_dl' in cell %}
+          l_crb: {{ cell.n_rb_dl }},
+{%-       else %}
+          l_crb: {{ testmode.nr_n_rb(cell.bandwidth, cell.subcarrier_spacing) }},
+{%-       endif %}
+          mcs: 28,
+          start_symb: {{ testmode.nr_dmrs_type_a_pos(cell.bandwidth) }},
+{%-     else %}
           mcs_table: "{{ cell.mcs_table_dl }}",
-{%-     if redcap_bwp %}
+{%-       if redcap_bwp %}
           ra_type: "type0", /* Allow not contiguous allocation around PUCCH of RedCap BWP */
+{%-       endif %}
 {%-     endif %}
-{%-     if "fixed_mcs_downlink" in cell %}
+{%-     if "fixed_mcs_downlink" in cell and not testmode.enabled(cell) %}
           mcs: {{ cell.fixed_mcs_downlink }},
 {%-     endif %}
 {%-     if ru.ru_type == "sunwave" %}
@@ -1145,6 +1174,13 @@
         },
 {%-     endif %}
         drb_config: "{{ B('%s-drb.cfg' % cell_ref) }}",
+{%-     if testmode.enabled(cell) %}
+        test_mode: {
+          type: "pdsch",
+          random_data: false,
+          rnti: {{ cell.test_mode.get('rnti', 256) }},
+        },
+{%-     endif %}
       },
 {%- endfor %}
   ],

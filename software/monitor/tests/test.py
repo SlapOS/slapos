@@ -45,6 +45,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 from slapos.recipe.librecipe import generateHashFromFiles
+from slapos.slap.standalone import SlapOSNodeInstanceError
 from slapos.testing.testcase import makeModuleSetUpAndTestCaseClass
 from slapos.util import bytes2str
 
@@ -283,9 +284,26 @@ class MonitorTestMixin:
     )
 
 
-class EdgeMixin(object):
+class SurykatkaStatusJSONMixin:
+  @classmethod
+  def waitForInstance(cls):
+    # The bot promise checks the status JSON file, which only a cron entry
+    # writes every 2 minutes: write it after each failed instance run, so
+    # the promise sees the current bot state instead of waiting for cron.
+    for _ in range(cls.instance_max_retry):
+      try:
+        cls.slap.waitForInstance()
+        return
+      except SlapOSNodeInstanceError:
+        for status_json in glob.glob(os.path.join(
+            cls.slap.instance_directory, '*', 'bin',
+            'surykatka-status-json-*')):
+          subprocess.call(status_json)
+    cls.slap.waitForInstance(debug=cls._debug)
+
+
+class EdgeMixin(SurykatkaStatusJSONMixin):
   __partition_reference__ = 'edge'
-  instance_max_retry = 20
   expected_connection_parameter_dict = {}
 
   def setUp(self):
@@ -365,12 +383,7 @@ class EdgeMixin(object):
         self.assertIn('bot_status', status_json)
 
 
-class TestEdgeE2E(SlapOSInstanceTestCase):
-  # surykatka writes its status JSON file only through a cron entry every
-  # 2 minutes, so retry slapos node instance enough times for that cron
-  # entry to have run at least once before the promise checks it.
-  instance_max_retry = 40
-
+class TestEdgeE2E(SurykatkaStatusJSONMixin, SlapOSInstanceTestCase):
   @classmethod
   def getInstanceSoftwareType(cls):
     return 'edgetest-basic'
@@ -409,7 +422,6 @@ URL =
 
 
 class TestEdgeBasic(EdgeMixin, SlapOSInstanceTestCase):
-  instance_max_retry = 40
   surykatka_dict = {}
 
   def assertConnectionParameterDict(self):

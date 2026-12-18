@@ -40,12 +40,15 @@
               "type": "string"
             },
             "_ca": {
+              "textarea": true,
               "type": "string"
             },
             "_cert": {
+              "textarea": true,
               "type": "string"
             },
             "_key": {
+              "textarea": true,
               "type": "string"
             },
             "max-txn-size": {
@@ -107,12 +110,15 @@
           "type": "boolean"
         },
         "_ca": {
+          "textarea": true,
           "type": "string"
         },
         "_cert": {
+          "textarea": true,
           "type": "string"
         },
         "_key": {
+          "textarea": true,
           "type": "string"
         },
         "node-count": {

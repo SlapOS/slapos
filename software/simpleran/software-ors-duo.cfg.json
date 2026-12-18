@@ -35,6 +35,14 @@
       "response": "sim/schema.json",
       "shared": true,
       "index": 4
+    },
+    "view": {
+      "title": "View",
+      "software-type": "view",
+      "description": "Demodulate the PDSCH test signal of an LTE or NR cell in test mode with Amarisoft lteview",
+      "request": "instance-view-input-schema.json",
+      "response": "instance-view-schema.json",
+      "index": 5
     }
   }
 }

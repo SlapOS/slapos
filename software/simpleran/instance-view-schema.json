@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Values returned by View instantiation",
+  "type": "object",
+  "properties": {
+    "websocket-hostname": {
+      "title": "Websocket Hostname",
+      "description": "Hostname and path of the lteview remote API through the websocket frontend (wss).",
+      "type": "string"
+    },
+    "websocket-port": {
+      "title": "Websocket Port",
+      "description": "Port of the lteview remote API through the websocket frontend.",
+      "type": "string"
+    },
+    "websocket-url": {
+      "title": "Websocket URL",
+      "description": "Direct URL of the lteview remote API, in the network of the partition.",
+      "type": "string"
+    },
+    "websocket-password": {
+      "title": "Websocket Password",
+      "description": "Password of the lteview remote API.",
+      "type": "string"
+    },
+    "cell-type": {
+      "title": "Cell Type",
+      "description": "lte or nr.",
+      "type": "string"
+    },
+    "frequency-mhz": {
+      "title": "Frequency",
+      "description": "Centre frequency of the cell in MHz.",
+      "type": "string"
+    },
+    "ssb-nr-arfcn": {
+      "title": "SSB NR ARFCN",
+      "description": "NR cell: NR ARFCN of the SSB.",
+      "type": "string"
+    },
+    "prb-range": {
+      "title": "PRB Range",
+      "description": "PDSCH RBs that lteview demodulates.",
+      "type": "array"
+    },
+    "measure-command": {
+      "title": "Measurement Command",
+      "description": "Command in the partition that measures once and prints the result as JSON. It also gives the ACLR of an IQ file: --iq FILE --rate MHZ.",
+      "type": "string"
+    },
+    "measure-log": {
+      "title": "Measurement Log",
+      "description": "File with one JSON line per measurement: lock state, SNR, MER, EVM, PCI and ACLR indication. Also available through the monitor in private/log.",
+      "type": "string"
+    },
+    "report-url": {
+      "title": "Report URL",
+      "description": "URL of the HTML report through the monitor, with the monitor user and password in the URL. The report is written after each measurement with lock.",
+      "type": "string"
+    },
+    "amarisoft-version": {
+      "title": "Amarisoft Version",
+      "description": "Amarisoft version in use.",
+      "type": "string"
+    },
+    "monitor-gadget-url": {
+      "title": "Monitor Gadget URL",
+      "description": "URL of the monitor gadget.",
+      "type": "string"
+    },
+    "amarisoft-host-id": {
+      "title": "Amarisoft Host ID",
+      "description": "Host ID of the lteenb license, or of the lteue license if there is no lteenb license. lteview uses one of these licenses.",
+      "type": "string"
+    }
+  }
+}

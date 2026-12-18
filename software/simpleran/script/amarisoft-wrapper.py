@@ -1,5 +1,6 @@
 import asyncio, hashlib, hmac, json, os, stat, string, subprocess, sys, tempfile, textwrap, websockets
 import xbuildout
+import zc.buildout.buildout
 from slapos.recipe.librecipe import GenericBaseRecipe, generateHashFromFiles
 
 async def websocket_connect(websocket, password):
@@ -94,7 +95,7 @@ def parse_amarisoft_stderr(stderr):
 def remove_enb_gnb_publish(publish):
     to_remove = []
     for k in publish:
-        for s in ['ID', 'NODEB', 'RADIO', 'POWER', 'CELL']:
+        for s in ['ID', 'NODEB', 'RADIO', 'POWER', 'CELL', 'TEST-MODE']:
             if k.startswith(s):
                 to_remove.append(k)
     for k in to_remove:
@@ -244,7 +245,11 @@ if amarisoft_service != "lteims":
     recipe = slapos.cookbook:publish.serialised
     """)
     for key in publish:
-        PUBLISH_BUILDOUT += f"{key} = {str(publish[key])}\n"
+        value = str(publish[key])
+        if key == 'TEST-MODE.view-parameters':
+            # the cell references in the JSON can contain buildout syntax
+            value = zc.buildout.buildout.dumps(value)
+        PUBLISH_BUILDOUT += f"{key} = {value}\n"
 else:
     PUBLISH_BUILDOUT= textwrap.dedent("""\
     [buildout]

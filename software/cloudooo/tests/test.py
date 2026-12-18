@@ -137,6 +137,9 @@ class CloudOooTestCase(_CloudOooTestCase):
     json.loads(self.computer_partition.getConnectionParameterDict()["_"])[
       "monitor-url"
     ]
+    json.loads(self.computer_partition.getConnectionParameterDict()["_"])[
+      "monitor-setup-url"
+    ]
 
     self.url = json.loads(self.computer_partition.getConnectionParameterDict()["_"])[
       "cloudooo"

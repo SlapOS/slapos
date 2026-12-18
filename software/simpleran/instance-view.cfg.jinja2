@@ -1,0 +1,327 @@
+# instance-view implements the view service: Amarisoft lteview demodulates
+# the PDSCH test signal of an LTE or NR cell in test mode (enb software type,
+# cell parameter test_mode).
+{#- parameters with their defaults, and the values that lteview and
+    view-measure need (testmode.py) #}
+{%- set slapparameter_dict = testmode.view_config(slapparameter_dict, my_ipv6) %}
+
+[buildout]
+parts =
+  directory
+  lte-view-config
+  lte-view-service
+  check-websocket.py
+  nginx-launcher
+  nginx-graceful
+  certificate-authority-service
+  request-slave-frontend
+  frontend-urlparse
+  view-measure
+  logrotate-entry-view
+{%- if slapparameter_dict.measure_period > 0 %}
+  view-measure-service
+{%- endif %}
+  monitor-base
+  publish-connection-information
+
+extends = {{ monitor_template }}
+
+eggs-directory = {{ eggs_directory }}
+develop-eggs-directory = {{ develop_eggs_directory }}
+offline = true
+
+[myslap]
+parameter_dict = {{ dumps(slapparameter_dict) }}
+
+[monitor-httpd-conf-parameter]
+httpd-include-file = {{ buildout_directory }}/etc/httpd-include-file.conf
+port = ${monitor-instance-parameter:monitor-httpd-port}
+url = https://[${monitor-instance-parameter:monitor-httpd-ipv6}]:${:port}
+
+[monitor-instance-parameter]
+monitor-httpd-port = ${monitor-address:port}
+{%- if slapparameter_dict.get("name", None) %}
+monitor-title = {{ slapparameter_dict['name'] | string }}
+{%- endif %}
+{%- if slapparameter_dict.get("monitor-password", None) %}
+password = {{ slapparameter_dict['monitor-password'] | string }}
+{%- endif %}
+
+[monitor-address]
+recipe = slapos.cookbook:free_port
+minimum = 8035
+maximum = 8055
+ip = ${monitor-instance-parameter:monitor-httpd-ipv6}
+
+[directory]
+recipe = slapos.cookbook:mkdirectory
+software = {{ buildout_directory }}
+home = ${buildout:directory}
+etc = ${:home}/etc
+var = ${:home}/var
+bin = ${:home}/bin
+tmp = ${:home}/tmp
+run = ${:var}/run
+script = ${:etc}/run
+service = ${:etc}/service
+promise = ${:etc}/promise
+log = ${:var}/log
+srv = ${:home}/srv
+
+[websocket-password]
+recipe = slapos.cookbook:generate.password
+storage-path = ${directory:etc}/.websocket_pwd
+
+# lteview is installed with the other Amarisoft components, in
+# {{ amarisoft['view_dir'] }}. With lte_mock, it is the lteview mock.
+[lte-view-sh-wrapper]
+recipe = slapos.recipe.template
+output = ${directory:bin}/${:_buildout_section_name_}
+view-log = ${directory:log}/view-output.log
+inline =
+  #!/bin/sh
+  set -e
+{%- if not amarisoft['mock'] %}
+  # rm-tmp-lte removes the /tmp/.lteview* licence files. A licence file of an
+  # lteview that stopped without cleanup can belong to another partition user:
+  # lteview of this partition cannot open it, and stops with a licence error.
+  sudo -n {{ amarisoft['script_dir'] }}/rm-tmp-lte view
+  # init-sdr loads the SDR driver only if it is not loaded: the software
+  # release reloads it when it installs a new Amarisoft version
+  sudo -n {{ amarisoft['script_dir'] }}/init-sdr {{ amarisoft['amarisoft_dir'] }}
+{%- endif %}
+  (echo && date "+[%Y/%m/%d %T.%N %Z] Starting lteview..." && echo) >> ${:view-log}
+  exec {{ amarisoft['view_dir'] }}/lteview ${lte-view-config:output} >> ${:view-log} 2>&1
+
+[lte-view-service]
+recipe = slapos.cookbook:wrapper
+command-line = ${lte-view-sh-wrapper:output}
+wrapper-path = ${directory:service}/lte-view
+mode = 0775
+pidfile = ${directory:run}/view.pid
+hash-files =
+  ${lte-view-config:output}
+  ${lte-view-sh-wrapper:output}
+environment =
+  AMARISOFT_PATH={{ amarisoft['license_dir'] }}
+
+[lte-view-config]
+recipe = slapos.recipe.template:jinja2
+extensions = jinja2.ext.do
+url = {{ view_template }}
+# download-amarisoft.py checks the licence with a dry run of lteview on
+# this file, as on the enb.cfg of the enb software type
+output = ${directory:var}/view.cfg
+context =
+  section directory directory
+  key slapparameter_dict myslap:parameter_dict
+  key websocket_password websocket-password:passwd
+
+# public access to the remote API: nginx serves https://[ipv6]:6080/websocket
+# for the websocket frontend and forwards to lteview, as the enb and ue
+# software types (ru/libinstance.cfg.jinja2)
+[request-slave-frontend]
+recipe = slapos.cookbook:requestoptional
+server-url = ${slap-connection:server-url}
+key-file = ${slap-connection:key-file}
+cert-file = ${slap-connection:cert-file}
+computer-id = ${slap-connection:computer-id}
+partition-id = ${slap-connection:partition-id}
+state = {{ instance_state }}
+shared = true
+config-https-only = True
+config-type = websocket
+config-websocket-path-list = ${nginx-params:websocket-path}
+config-url = https://[${nginx-params:ip}]:${nginx-params:port}
+return = secure_access domain
+software-url = http://git.erp5.org/gitweb/slapos.git/blob_plain/HEAD:/software/apache-frontend/software.cfg
+software-type = default
+name = Websocket Frontend
+
+[frontend-urlparse]
+recipe = slapos.recipe.build
+domain = ${request-slave-frontend:connection-domain}
+nginx-websocket-ip = ${nginx-params:ip}
+nginx-websocket-port = ${nginx-params:port}
+init =
+  import six.moves.urllib.parse as urlparse
+  # If frontend domain is IPv6 we don't use it as it won't work and is not needed
+  if ':' in options['domain']:
+    options['hostname'] = options['nginx-websocket-ip']
+    options['raw_hostname'] = options['nginx-websocket-ip']
+    options['port'] = options['nginx-websocket-port']
+  else:
+    parsed_url = urlparse.urlparse('wss://' + options['domain'])
+    if parsed_url.hostname:
+      options['hostname'] = parsed_url.hostname + '/websocket'
+    else:
+      options['hostname'] = None
+    options['raw_hostname'] = parsed_url.hostname
+    options['port'] = parsed_url.port if parsed_url.port else 443
+
+[nginx-tempdir]
+recipe = slapos.cookbook:mkdirectory
+tmp = ${buildout:directory}/tmp
+client-body-temp-path = ${:tmp}/client_body_temp_path
+proxy-temp-path = ${:tmp}/proxy_temp_path
+fastcgi-temp-path = ${:tmp}/fastcgi_temp_path
+uwsgi-temp-path = ${:tmp}/uwsgi_temp_path
+scgi-temp-path = ${:tmp}/scgi_temp_path
+
+[nginx-launcher]
+recipe = slapos.cookbook:wrapper
+command-line = ${ca-websocket:executable} -c ${nginx-config:output}
+wrapper-path = ${directory:service}/nginx
+
+[nginx-config]
+recipe = slapos.recipe.template:jinja2
+url = {{ nginx_template }}
+output = ${directory:etc}/nginx.conf
+context =
+    section params nginx-params
+    section ca ca-websocket
+    section tempdir nginx-tempdir
+    key frontend_domain request-slave-frontend:connection-domain
+    raw mime {{ nginx_mime }}
+
+[nginx-params]
+path-pid = ${directory:run}/nginx.pid
+path-error-log = ${directory:log}/nginx-error.log
+path-access-log = ${directory:log}/nginx-access.log
+ip = {{ my_ipv6 }}
+port = 6080
+{%- if ':' in slapparameter_dict.com_addr %}
+websocket-ip = [{{ slapparameter_dict.com_addr }}]
+{%- else %}
+websocket-ip = {{ slapparameter_dict.com_addr }}
+{%- endif %}
+websocket-port = {{ slapparameter_dict.com_ws_port }}
+websocket-path = websocket
+nb-workers = 2
+
+[nginx-graceful]
+recipe = slapos.recipe.template
+output = ${directory:script}/nginx-graceful
+inline =
+  #!/bin/sh
+  exec kill -s SIGHUP $(cat ${nginx-params:path-pid})
+
+[certificate-authority]
+recipe = slapos.cookbook:certificate_authority
+openssl-binary = {{ openssl_executable_location }}
+ca-dir = ${directory:srv}
+requests-directory = ${cadirectory:requests}
+wrapper = ${directory:bin}/certificate_authority
+ca-private = ${cadirectory:private}
+ca-certs = ${cadirectory:certs}
+ca-newcerts = ${cadirectory:newcerts}
+ca-crl = ${cadirectory:crl}
+
+[certificate-authority-service]
+recipe = slapos.cookbook:wrapper
+command-line = ${certificate-authority:wrapper}
+wrapper-path = ${directory:service}/certificate_authority
+hash-existing-files = ${buildout:directory}/software_release/buildout.cfg
+
+[cadirectory]
+recipe = slapos.cookbook:mkdirectory
+requests = ${directory:srv}/requests/
+private = ${directory:srv}/private/
+certs = ${directory:srv}/certs/
+newcerts = ${directory:srv}/newcerts/
+crl = ${directory:srv}/crl/
+
+[ca-websocket]
+<= certificate-authority
+recipe = slapos.cookbook:certificate_authority.request
+key-file = ${directory:etc}/websocket.key
+cert-file = ${directory:etc}/websocket.crt
+executable = {{ nginx_executable }}
+wrapper = ${directory:bin}/nginx-with-ca
+
+[check-websocket.py]
+<= monitor-promise-base
+promise = check_socket_listening
+name = ${:_buildout_section_name_}
+config-host = {{ slapparameter_dict.com_addr }}
+config-port = {{ slapparameter_dict.com_ws_port }}
+
+# view-measure measures the cell when lteview is locked on it (SNR, MER,
+# EVM, ACLR indication) and writes the HTML report. The monitor serves
+# var/log, so the log and the report are available through the monitor.
+[view-measure-config]
+recipe = slapos.recipe.template
+output = ${directory:etc}/view-measure.json
+mode = 0600
+inline =
+  {
+    "websocket-url": "ws://{{ slapparameter_dict.com_url }}",
+    "password": "${websocket-password:passwd}",
+    "tmp-dir": "${directory:tmp}",
+    "log-file": "${directory:log}/view-measure.json.log",
+    "log-backup-dir": "${logrotate-entry-view:backup}",
+    "report-file": "${directory:log}/view-report.html",
+    "title": {{ json_module.dumps(slapparameter_dict.get('name', 'lteview') ~ ' report') }},
+    "cell-type": "{{ slapparameter_dict.type }}",
+    "frequency-mhz": {{ slapparameter_dict.freq }},
+    "channel-bandwidth-mhz": {{ slapparameter_dict.bandwidth }},
+    "measurement-bandwidth-mhz": {{ slapparameter_dict.measurement_bw }}
+  }
+
+[view-measure]
+recipe = slapos.cookbook:wrapper
+command-line = {{ pythonwitheggs }} {{ view_measure_script }} --config ${view-measure-config:output}
+wrapper-path = ${directory:bin}/view-measure
+
+{%- if slapparameter_dict.measure_period > 0 %}
+
+[view-measure-service]
+recipe = slapos.cookbook:wrapper
+command-line = ${view-measure:wrapper-path} --loop {{ slapparameter_dict.measure_period }}
+wrapper-path = ${directory:service}/view-measure
+hash-files =
+  ${view-measure-config:output}
+hash-existing-files =
+  {{ view_measure_script }}
+{%- endif %}
+
+# lteview and nginx keep their log files open: copytruncate. The rotated
+# logs of the last 7 days stay, so that the logs do not fill the disk.
+[logrotate-entry-view]
+<= logrotate-entry-base
+name = view
+log = ${directory:log}/view-output.log ${directory:log}/view.log ${directory:log}/view-measure.json.log ${directory:log}/nginx-access.log ${directory:log}/nginx-error.log
+copytruncate = true
+rotate-num = 7
+
+# report-url gives the report with the monitor user and password in the
+# URL, as monitor-setup-url
+[report-url]
+recipe = slapos.recipe.build
+base-url = ${monitor-publish-parameters:monitor-base-url}
+user = ${monitor-publish-parameters:monitor-user}
+password = ${monitor-publish-parameters:monitor-password}
+init =
+  import testmode
+  options['url'] = testmode.report_url(
+    options['base-url'], options['user'], options['password'])
+
+[publish-connection-information]
+<= monitor-publish
+recipe = slapos.cookbook:publish.serialised
+websocket-hostname = ${frontend-urlparse:hostname}
+websocket-port = ${frontend-urlparse:port}
+websocket-url = ws://{{ slapparameter_dict.com_url }}
+websocket-password = ${websocket-password:passwd}
+cell-type = {{ slapparameter_dict.type }}
+frequency-mhz = {{ slapparameter_dict.freq }}
+{%- if slapparameter_dict.type == 'nr' %}
+ssb-nr-arfcn = {{ slapparameter_dict.ssb_nr_arfcn }}
+{%- endif %}
+prb-range = {{ dumps(slapparameter_dict.prb_range) }}
+measure-command = ${view-measure:wrapper-path}
+measure-log = ${directory:log}/view-measure.json.log
+report-url = ${report-url:url}
+amarisoft-version = {{ amarisoft['version_cn'] }}
+amarisoft-host-id = {{ amarisoft['lteenb_host_id'] if amarisoft['lteenb_host_id'] != 'Unknown' else amarisoft['lteue_host_id'] }}
+monitor-gadget-url = ${:monitor-base-url}/gadget/software.cfg.html

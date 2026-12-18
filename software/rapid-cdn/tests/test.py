@@ -529,16 +529,13 @@ class TestDataMixin(object):
   # split in a test promise, which puts the instance in error, and an anomaly
   # promise, which asks the cluster to heal itself after a grace period.
   #
-  # The watched state is recomputed by instanciating the partition, and slapgrid
-  # only instanciates a partition again if its previous run failed, so failing
-  # the test at once is what makes the cluster converge.
+  # The watched state comes from a step of the partition itself, which only
+  # an instanciation of the partition retries, and slapgrid instanciates a
+  # partition again only if its previous run failed, so failing the test at
+  # once is what makes the cluster converge.
   RETRIED_PROMISE_TUPLE = (
-    'master-key-download-url-ready-promise',
-    'master-key-generate-auth-url-ready-promise',
-    'master-key-upload-url-ready-promise',
     'promise-kedifa-auth-ready',
     'publish-failsafe-error',
-    'slave-key-download-url-ready-promise',
   )
   # The slave key download URLs are given by the SlapOS Master, which
   # re-requests the partition once they are known, so convergence does not need
@@ -1675,6 +1672,31 @@ class HttpFrontendTestCase(SlapOSInstanceTestCase):
       )
     cls.waitForMethod('waitForFrontend', method)
 
+  def assertSlaveKeyDownloadUrlReady(self, slave_reference):
+    """Assert every frontend has the real key download URL of the slave."""
+    mapping_path_list = sorted(glob.glob(os.path.join(
+      self.instance_path, '*', 'etc', 'kedifa_updater_mapping.txt')))
+    self.assertNotEqual([], mapping_path_list, self.instance_path)
+    certificate_name = '_%s.pem' % slave_reference.replace('-', '.')
+    url_regex = self.getKedifaUrlRegexBase() + '$'
+    for mapping_path in mapping_path_list:
+      key_download_url_list = []
+      with open(mapping_path) as fh:
+        for line in fh:
+          field_list = line.split()
+          if not field_list:
+            continue
+          self.assertEqual(3, len(field_list), line)
+          if os.path.basename(field_list[1]) == certificate_name:
+            key_download_url_list.append(field_list[0])
+      self.assertNotEqual(
+        [], key_download_url_list,
+        '%s has no line for %s' % (mapping_path, slave_reference))
+      for key_download_url in key_download_url_list:
+        self.assertRegex(
+          key_download_url, url_regex,
+          '%s: %s' % (mapping_path, key_download_url))
+
   # Amount of instantiations granted to the cluster to spread the slave key
   # download URLs, before the wait below gives up.
   key_download_url_max_round = 10
@@ -1689,6 +1711,26 @@ class HttpFrontendTestCase(SlapOSInstanceTestCase):
       if not_ready:
         not_ready_dict[url_ready_file] = not_ready
     return not_ready_dict
+
+  @classmethod
+  def waitForMasterKeyUrl(cls):
+    # Kedifa publishes the master key URLs after the run of the master
+    # partition which requested it, and its publication makes a node process
+    # the master partition again; here nothing runs once no promise fails, so
+    # it is asked for explicitly.
+    for round_amount in range(cls.key_download_url_max_round + 1):
+      parameter_dict = \
+        cls.requestDefaultInstance().getConnectionParameterDict()
+      not_ready_dict = {
+        k: parameter_dict.get(k)
+        for k in ('master-key-generate-auth-url', 'master-key-upload-url')
+        if not parameter_dict.get(k) or 'NotReadyYet' in parameter_dict[k]}
+      if not not_ready_dict:
+        return
+      cls.slap.waitForInstance(cls.instance_max_retry)
+    raise ValueError(
+      'Master key URLs not ready after %i instantiations: %s' % (
+        round_amount, json.dumps(not_ready_dict, indent=2, sort_keys=True)))
 
   @classmethod
   def waitForKeyDownloadUrl(cls):
@@ -1766,6 +1808,7 @@ class HttpFrontendTestCase(SlapOSInstanceTestCase):
       # expose software directory, extract from found computer partition
       cls.software_path = os.path.realpath(os.path.join(
           cls.computer_partition_root_path, 'software_release'))
+      cls.waitForMasterKeyUrl()
       cls.setUpMaster()
       cls.waitForKeyDownloadUrl()
       cls.waitForFrontend()
@@ -9435,8 +9478,6 @@ class TestKedifaUpdaterReload(SlaveHttpFrontendTestCase):
 
   def test_new_certificate_served_when_updater_returns(self):
     parameter_dict = self.assertSlaveBase('reload')
-    kedifa_updater, = glob.glob(os.path.join(
-      self.instance_path, '*', 'etc', 'service', 'kedifa-updater*'))
     auth = mimikra.get(
       self.current_generate_auth,
       verify=self.kedifa_caucase_ca_certificate_file)
@@ -9449,9 +9490,8 @@ class TestKedifaUpdaterReload(SlaveHttpFrontendTestCase):
         data=certificate_pem + key_pem,
         verify=self.kedifa_caucase_ca_certificate_file)
       self.assertEqual(http.client.CREATED, upload.status_code)
-      return_code, output = subprocess_status_output(
-        [kedifa_updater, '--once'])
-      self.assertEqual(0, return_code, output)
+      # the supervised updater can hold the state lock
+      self.runKedifaUpdater()
       self.assertEqual(
         certificate_pem,
         fakeHTTPSResult(parameter_dict['domain'], 'test-path').certificate)
@@ -9562,6 +9602,41 @@ class TestKedifaReservation(SlaveHttpFrontendTestCase):
       parameter_dict['master-key-generate-auth-url'])
     self.assertEqual(
       base + master_key_id + '?auth=', parameter_dict['master-key-upload-url'])
+
+  def test_new_reservation_published_in_same_run(self):
+    reservation_directory = self.getReservationDirectory()
+    master_reservation = os.path.join(
+      reservation_directory, 'master-auth-random-generate')
+    slave_reservation, = [
+      q for q in glob.glob(os.path.join(
+        reservation_directory, '*-auth-random-generate'))
+      if q != master_reservation]
+    slave_reference = os.path.basename(slave_reservation)[
+      :-len('-auth-random-generate')]
+    # a slave without reservation, like a slave added to the cluster
+    os.unlink(slave_reservation)
+
+    # The master partition waits for every slave key download URL, and the
+    # SlapOS Master opens a ticket when an instance stays in error for a
+    # while: each kedifa run needed to publish the URL lengthens that error.
+    self.slap._force_slapos_node_instance_all = True
+    try:
+      self.slap.waitForInstance(0)
+    except SlapOSNodeInstanceError:
+      pass
+    finally:
+      self.slap._force_slapos_node_instance_all = False
+
+    slave_key_id = self.assertKeyId(slave_reservation)
+    slave_kedifa_information = json.loads(self.getReservationSection(
+      'slave-kedifa-information')['slave-kedifa-information'])
+    self.assertEqual(
+      'https://[%s]:%s/%s' % (self.kedifa_ipv6, KEDIFA_PORT, slave_key_id),
+      slave_kedifa_information[slave_reference]['key-download-url'])
+
+    for _ in range(2):
+      self.slap.waitForInstance(self.instance_max_retry)
+    self.waitForKeyDownloadUrl()
 
 
 class TestSlaveBackendResolution(SlaveHttpFrontendTestCase):
@@ -11475,66 +11550,24 @@ class TestSlaveManagement(SlaveHttpFrontendTestCase, TestDataMixin, AtsMixin):
       'Content:\n%s' % content)
 
   def test_added_slave_key_download_url_propagation(self):
-    master_promise_list = glob.glob(os.path.join(
-      self.instance_path, '*', 'etc', 'plugin',
-      'slave-key-download-url-ready-promise.py'))
-    if len(master_promise_list) != 1:
-      self.fail('no single master partition promise, plugins are %s' % (
-        json.dumps(sorted(glob.glob(os.path.join(
-          self.instance_path, '*', 'etc', 'plugin', '*.py'))),
-          indent=2),))
-    master_path = os.path.dirname(os.path.dirname(os.path.dirname(
-      master_promise_list[0])))
-    master_timestamp = os.path.join(master_path, '.timestamp')
-    # the very file the master partition promise watches
-    master_not_ready_file = getPromisePluginParameterDict(
-      master_promise_list[0])['filename']
-
     self.requestSlaveInstance('propagation', {})
-    # one instantiation only: the master partition promise fails while kedifa
-    # has no key download URL for the new slave, and waitForInstance retries
-    # until no promise fails, which hides the state to assert
-    try:
-      self.slap.waitForInstance()
-    except SlapOSNodeInstanceError:
-      pass
-
-    with open(master_not_ready_file) as fh:
-      master_not_ready = fh.read().strip()
-    self.assertTrue(
-      master_not_ready,
-      'master partition has a key download URL for the added slave after'
-      ' one instantiation, so the state to assert does not happen')
-    # slapgrid writes the timestamp of a partition only after a run in which
-    # no promise failed, so the master partition is processed again until the
-    # key download URL of each slave is real
-    self.assertFalse(
-      os.path.exists(master_timestamp),
-      'master partition keeps its timestamp while not ready: %s' % (
-        master_not_ready,))
-    not_ready_dict = self.getKeyDownloadUrlNotReadyDict()
-    for url_ready_file, not_ready in not_ready_dict.items():
-      # a frontend partition which waits for the master partition passes its
-      # run: the delay of its promise is what keeps it out of error
-      frontend_path = os.path.dirname(os.path.dirname(url_ready_file))
-      self.assertTrue(
-        os.path.exists(os.path.join(frontend_path, '.timestamp')),
-        'frontend partition lost its timestamp while waiting: %s' % (
-          not_ready,))
-
+    # Kedifa reserves the key of the new slave in its own run, so the master
+    # partition meets a slave without a key download URL; no run reports an
+    # error for that, as the error would open a ticket for a state which
+    # heals itself.
+    self.slap.waitForInstance()
+    # A requested instance which publishes new connection parameters makes
+    # its requester processed again, so the master partition gives the key
+    # download URL to the frontends without any failing run.
     for round_amount in range(1, 11):
-      self.slap.waitForInstance(self.instance_max_retry)
-      with open(master_not_ready_file) as fh:
-        master_not_ready = fh.read().strip()
-      not_ready_dict = self.getKeyDownloadUrlNotReadyDict()
-      if not master_not_ready and not not_ready_dict:
+      try:
+        self.assertSlaveKeyDownloadUrlReady('propagation')
+      except AssertionError:
+        if round_amount == 10:
+          raise
+      else:
         break
-    else:
-      self.fail(
-        'cluster did not propagate the key download URLs in %i '
-        'instantiations: master %r, frontends %s' % (
-          round_amount, master_not_ready,
-          json.dumps(not_ready_dict, indent=2, sort_keys=True)))
+      self.slap.waitForInstance()
 
   def test_destroyed_slave(self):
     slapgrid_log_file = self.clean_frontend_log_file()
@@ -12043,31 +12076,6 @@ class TestSlaveManagementDomainReuse(
       return dict(row)
     finally:
       conn.close()
-
-  def assertSlaveKeyDownloadUrlReady(self, slave_reference):
-    """Assert every frontend has the real key download URL of the slave."""
-    mapping_path_list = sorted(glob.glob(os.path.join(
-      self.instance_path, '*', 'etc', 'kedifa_updater_mapping.txt')))
-    self.assertNotEqual([], mapping_path_list, self.instance_path)
-    certificate_name = '_%s.pem' % slave_reference.replace('-', '.')
-    url_regex = self.getKedifaUrlRegexBase() + '$'
-    for mapping_path in mapping_path_list:
-      key_download_url_list = []
-      with open(mapping_path) as fh:
-        for line in fh:
-          field_list = line.split()
-          if not field_list:
-            continue
-          self.assertEqual(3, len(field_list), line)
-          if os.path.basename(field_list[1]) == certificate_name:
-            key_download_url_list.append(field_list[0])
-      self.assertNotEqual(
-        [], key_download_url_list,
-        '%s has no line for %s' % (mapping_path, slave_reference))
-      for key_download_url in key_download_url_list:
-        self.assertRegex(
-          key_download_url, url_regex,
-          '%s: %s' % (mapping_path, key_download_url))
 
   def test_no_bang_loop_for_unchanged_invalid_custom_domain(self):
     """

@@ -792,9 +792,9 @@ name = ${:_buildout_section_name_}.py
 config-filename = ${key-download-url-ready:output}
 config-state = empty
 config-report-anomaly = false
-{#- The master partition keeps itself processed until the URLs are real and
-    then hands them over, so it is not on this partition to react: report the
-    instance in error only past any propagation delay. #}
+{#- The master partition is processed again each time kedifa publishes new
+    URLs and then hands them over, so it is not on this partition to react:
+    report the instance in error only past any propagation delay. #}
 config-result-count = 30
 config-failure-amount = 30
 

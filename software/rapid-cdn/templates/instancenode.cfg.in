@@ -11,6 +11,4 @@ computer-id = ${slap-connection:computer-id}
 partition-id = ${slap-connection:partition-id}
 server-url = ${slap-connection:server-url}
 report-error = false
-timestamp-path = ${buildout:directory}/.timestamp
 instance-retention-delay = ${cdn-requester-configuration:instance-retention-delay}
-publish-slave-information-file = ${cdn-requester-configuration:publish-slave-information-file}
