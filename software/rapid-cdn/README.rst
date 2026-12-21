@@ -276,6 +276,24 @@ URL of the backend to use, optional but will result with non functioning slave.
 
 Example: http://mybackend.com/myresource
 
+Backends given by hostname
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A frontend node supports up to 500 distinct backend hostnames, counted over
+``url``, ``https-url``, the health check failover URLs and their
+``*-netloc-list``. Slaves which use the same backend hostname count once, and
+backends given by IP address do not count.
+
+backend-haproxy resolves all backend hostnames at the same time, with the
+nameservers of ``/etc/resolv.conf`` of the node, when it starts or reloads and
+again every 60 seconds. One name takes 1 to 3 DNS queries. Above 500 names,
+these bursts of queries can be more than the resolver of the node accepts, and
+the resolver can stop answering the node. Above 600 names, the interval grows
+to one tenth of a second per name, so that the frontend sends at most about
+30 queries per second on average. A backend then follows the changes of its
+DNS records more slowly. The promise ``backend-haproxy-resolver.py`` reports
+the count of names when the resolver of the node fails.
+
 enable_cache
 ~~~~~~~~~~~~
 

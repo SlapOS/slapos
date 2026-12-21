@@ -39,9 +39,11 @@ import json
 import socket
 import io
 import math
+import re
 import struct
 import subprocess
 import urllib.parse
+from unittest import mock
 import yaml
 import pcpp
 import xmltodict
@@ -68,8 +70,9 @@ def free_port(addr='127.0.1.2'):
   finally:
     s.close()
 
-# remote API ports of the enb and view tests
+# remote API ports of the enb, ue and view tests
 ENB_COM_WS_PORT  = free_port()
+UE_COM_WS_PORT   = free_port()
 VIEW_COM_WS_PORT = free_port()
 
 
@@ -235,6 +238,40 @@ class AmariTestCase(_AmariTestCase):
   def ipath(cls, path):
     assert path[:1] != '/', path
     return '%s/%s' % (cls.computer_partition_root_path, path)
+
+
+# EnableAmarisoftTest verifies that the parameters of disabled_parameters stop
+# the Amarisoft programs of the instance, without an error, and that the
+# programs start again with the initial parameters.
+class EnableAmarisoftTest:
+  amarisoft_services = ()   # prefixes of the supervisord program names
+
+  @classmethod
+  def disabled_parameters(cls, param):
+    return dict(param, enable_amarisoft=False)
+
+  def _amarisoftPrograms(t):
+    with t.slap.instance_supervisor_rpc as supervisor:
+      return [p['name'] for p in supervisor.getAllProcessInfo()
+              if p['name'].startswith(t.amarisoft_services)]
+
+  def test_enable_amarisoft(t):
+    t.assertEqual(len(t._amarisoftPrograms()), len(t.amarisoft_services))
+    param = json.loads(t.getInstanceParameterDict()['_'])
+    disabled = {'_': json.dumps(t.disabled_parameters(param))}
+    try:
+      # requestDefaultInstance sends _instance_parameter_dict
+      with mock.patch.object(type(t), '_instance_parameter_dict', disabled):
+        t.requestDefaultInstance()
+        # the promises pass
+        t.waitForInstance()
+        t.assertEqual(t._amarisoftPrograms(), [])
+        conn = t.requestDefaultInstance().getConnectionParameterDict()
+        t.assertNotIn('0-ERROR.amarisoft', json.loads(conn['_']))
+    finally:
+      t.requestDefaultInstance()
+      t.waitForInstance()
+    t.assertEqual(len(t._amarisoftPrograms()), len(t.amarisoft_services))
 
 
 # ---- eNB + base class for similar services that do radio ----
@@ -513,6 +550,18 @@ class ENBTestCase4(RFTestCase4):
   def test_enb_sh_wrapper_mock(t):
     assertNoAmarisoftInit(t, t.ipath('bin/enb-sh-wrapper'))
 
+  # the enb wrapper runs sdr_util on the SDR devices of the instance only
+  def test_enb_sh_wrapper_sdr_util(t):
+    with open(t.ipath('bin/enb-sh-wrapper')) as f:
+      wrapper = f.read()
+    dev_list = re.findall(r'/dev/sdr(\d+)', t.rf_cfg['rf_driver']['args'])
+    t.assertEqual(re.findall(r'/sdr_util (.*)\)', wrapper),
+                  ['-c %s version' % n for n in sorted(set(dev_list), key=int)])
+
+  # supervisord waits for the end of lteenb when it stops the service
+  def test_enb_sh_wrapper_exec(t):
+    assertExec(t, t.ipath('bin/enb-sh-wrapper'), 'lteenb')
+
 
 # ---- RU mixins to be used with RFTestCase4 ----
 
@@ -598,7 +647,8 @@ class Sunwave4:
 
 
 # instantiate eNB tests
-class TestENB_SDR4        (ENBTestCase4, SDR4):         pass
+class TestENB_SDR4        (EnableAmarisoftTest, ENBTestCase4, SDR4):
+  amarisoft_services = ('lteenb-service-',)
 class TestENB_Sunwave4    (ENBTestCase4, Sunwave4):     pass
 # class TestENB_RUMultiType4(ENBTestCase4, RUMultiType4): pass
 
@@ -623,6 +673,7 @@ class UEsimTestCase4(RFTestCase4):
     return {'_': json.dumps({
         'testing':      True,
         'lte_mock':      True,
+        'com_ws_port':  UE_COM_WS_PORT,
     })}
 
   @classmethod
@@ -717,9 +768,14 @@ class UEsimTestCase4(RFTestCase4):
   def test_ue_sh_wrapper_mock(t):
     assertNoAmarisoftInit(t, t.ipath('bin/lte-ue-sh-wrapper'))
 
+  # supervisord waits for the end of lteue when it stops the service
+  def test_ue_sh_wrapper_exec(t):
+    assertExec(t, t.ipath('bin/lte-ue-sh-wrapper'), 'lteue')
+
 
 # instantiate UEsim tests
-class TestUEsim_SDR4        (UEsimTestCase4, SDR4):         pass
+class TestUEsim_SDR4        (EnableAmarisoftTest, UEsimTestCase4, SDR4):
+  amarisoft_services = ('lte-ue-',)
 class TestUEsim_Sunwave4    (UEsimTestCase4, Sunwave4):     pass
 # class TestUEsim_RUMultiType4(UEsimTestCase4, RUMultiType4): pass
 
@@ -827,7 +883,9 @@ class TestENB_TestModeLTE(TestENB_TestMode):
 # TestView verifies the lteview configuration of the view software type.
 # lteview of a cell in test mode on n74, 15 MHz: the defaults follow the
 # defaults of the NR cell (see test_enb_cfg_cell for ssb_nr_arfcn).
-class TestView(AmariTestCase):
+class TestView(EnableAmarisoftTest, AmariTestCase):
+  amarisoft_services = ('lte-view-',)
+
   @classmethod
   def getInstanceSoftwareType(cls):
     return "view"
@@ -1104,6 +1162,13 @@ def assertNoAmarisoftInit(t, path):
     wrapper = f.read()
   for script in ('rm-tmp-lte', 'init-sdr', 'init-enb', 'init-ue', 'init-mme'):
     t.assertNotIn(script, wrapper)
+
+
+# assertExec asserts that the start script at path ends with the exec of binary.
+def assertExec(t, path, binary):
+  with open(path, 'r') as f:
+    last_line = f.read().strip().splitlines()[-1]
+  t.assertRegex(last_line, r'^exec \S+/%s ' % binary)
 
 
 # yamlpp_load loads yaml config file after preprocessing it.

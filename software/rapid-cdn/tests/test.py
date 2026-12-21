@@ -9711,6 +9711,38 @@ class TestSlaveBackendResolution(SlaveHttpFrontendTestCase):
       self.assertNotIn('init-addr', option.split(), name)
       self.assertNotIn('resolvers', option.split(), name)
 
+  def getResolverSentCount(self):
+    partition_path = os.path.join(
+      self.instance_path, self.getPartitionId('caddy-frontend-1'))
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    self.addCleanup(client.close)
+    # a socket path is limited to 107 characters, partition paths are long
+    cwd = os.getcwd()
+    os.chdir(os.path.join(partition_path, 'var', 'run'))
+    try:
+      client.connect('backend-haproxy.sock')
+    finally:
+      os.chdir(cwd)
+    client.sendall(b'show resolvers rapid-cdn\n')
+    client.shutdown(socket.SHUT_WR)
+    with client.makefile() as fh:
+      response = fh.read()
+    sent_list = re.findall(r'(?m)^\s+sent:\s+(\d+)$', response)
+    self.assertTrue(sent_list, response)
+    return sum(int(q) for q in sent_list)
+
+  def test_backend_haproxy_query_rate(self):
+    # each name is re-resolved once a minute: re-resolving each second
+    # floods the resolver of the node with many hostname backends
+    self.assertRegex(
+      self._get_backend_haproxy_configuration(),
+      r'(?m)^  timeout resolve 60s$')
+    sent = self.getResolverSentCount()
+    time.sleep(10)
+    sent = self.getResolverSentCount() - sent
+    # a resolution of a name takes at most a few queries (A, AAAA, retries)
+    self.assertLess(sent, 5 * self.backend_hostname_count)
+
   def test_server_state_saved(self):
     self.assertRegex(
       self._get_backend_haproxy_configuration(),
@@ -9741,22 +9773,23 @@ class TestSlaveBackendResolution(SlaveHttpFrontendTestCase):
       return_code, output = subprocess_status_output([resolver_check])
       self.assertEqual(0, return_code, output)
 
-  def test_resolver_check_reports_failing_nameserver(self):
-    # the resolver of the test node answers, so the counters of a failing
-    # nameserver come from a stand-in of the stats socket
-    show_resolvers = (
-      'Resolvers section rapid-cdn\n'
-      ' nameserver 192.0.2.53:\n'
-      '  sent:        %s\n'
-      '  valid:       %s\n'
-      '  nx:          0\n'
-      '  refused:     %s\n')
-    reply_list = [show_resolvers % (10, 10, 0), show_resolvers % (40, 12, 3)]
+  show_resolvers = (
+    'Resolvers section rapid-cdn\n'
+    ' nameserver 192.0.2.53:\n'
+    '  sent:        %s\n'
+    '  valid:       %s\n'
+    '  nx:          0\n'
+    '  refused:     %s\n'
+    '  any_err:     %s\n')
 
+  def getResolverCheckCommand(self, reply_dict):
+    """The resolver of the test node answers, so the counters of a failing
+    nameserver come from a stand-in of the stats socket, which answers each
+    command with the next reply of reply_dict"""
     class Handler(socketserver.StreamRequestHandler):
       def handle(self):
-        self.rfile.readline()
-        self.wfile.write(reply_list.pop(0).encode())
+        command = self.rfile.readline().decode().strip()
+        self.wfile.write(reply_dict[command].pop(0).encode())
 
     directory = tempfile.mkdtemp()
     self.addCleanup(shutil.rmtree, directory)
@@ -9765,9 +9798,72 @@ class TestSlaveBackendResolution(SlaveHttpFrontendTestCase):
     self.addCleanup(server.server_close)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     self.addCleanup(server.shutdown)
-    command = [
+    return [
       os.path.join(self.software_path, 'bin', 'haproxy-resolver-check'),
       stats_socket, 'rapid-cdn', os.path.join(directory, 'counter.json')]
+
+  def getServersState(self, hostname_count):
+    line_list = [
+      '1',
+      '# be_id be_name srv_id srv_name srv_addr srv_op_state'
+      ' srv_admin_state srv_uweight srv_iweight srv_time_since_last_change'
+      ' srv_check_status srv_check_result srv_check_health srv_check_state'
+      ' srv_agent_state bk_f_forced_id srv_f_forced_id srv_fqdn srv_port'
+      ' srvrecord srv_use_ssl srv_check_port srv_check_addr srv_agent_addr'
+      ' srv_agent_port']
+    for i in range(hostname_count):
+      # each name twice, as by the http and https backend of a slave
+      for scheme in ('http', 'https'):
+        line_list.append(
+          '%s _s%s-%s 1 _s%s-backend-%s - 0 0 1 1 6 1 0 0 0 0 0 0'
+          ' backend%s.example.com 443 - 0 0 - - 0' % (
+            i, i, scheme, i, scheme, i))
+    # a backend given by IP address has no name
+    line_list.append(
+      '1000 _ip-http 1 _ip-backend-http 192.0.2.1 2 0 1 1 6 1 0 0 0 0 0 0'
+      ' - 80 - 0 0 - - 0')
+    return '\n'.join(line_list) + '\n'
+
+  def test_resolver_check_counts_nodata_as_answer(self):
+    # a name without record of the queried type is answered NOERROR without
+    # answer: the resolver works
+    command = self.getResolverCheckCommand({
+      'show resolvers rapid-cdn': [
+        self.show_resolvers % (10, 10, 0, 0),
+        self.show_resolvers % (50, 12, 0, 38)],
+      'show servers state': [self.getServersState(20)] * 2,
+    })
+    for _ in range(2):
+      return_code, output = subprocess_status_output(command)
+      self.assertEqual(0, return_code, output)
+
+  def test_resolver_check_reports_unsupported_hostname_count(self):
+    command = self.getResolverCheckCommand({
+      'show resolvers rapid-cdn': [
+        self.show_resolvers % (10, 10, 0, 0),
+        self.show_resolvers % (4000, 120, 3, 0)],
+      'show servers state': [self.getServersState(501)],
+    })
+    return_code, output = subprocess_status_output(command)
+    self.assertEqual(0, return_code, output)
+    return_code, output = subprocess_status_output(command)
+    self.assertEqual(1, return_code, output)
+    self.assertEqual(
+      'The DNS resolver of the node fails, backends given by hostname are not'
+      ' resolved:\n'
+      '  nameserver 192.0.2.53: 3880 of 3990 queries failed'
+      ' (no reply 3877, refused 3)\n'
+      'backend-haproxy resolves 501 backend hostnames, more than the 500'
+      ' supported: its queries can overload the resolver of the node.\n',
+      output.decode())
+
+  def test_resolver_check_reports_failing_nameserver(self):
+    command = self.getResolverCheckCommand({
+      'show resolvers rapid-cdn': [
+        self.show_resolvers % (10, 10, 0, 0),
+        self.show_resolvers % (40, 12, 3, 0)],
+      'show servers state': [self.getServersState(20)],
+    })
 
     return_code, output = subprocess_status_output(command)
     self.assertEqual(0, return_code, output)

@@ -14,7 +14,9 @@
 parts =
   directory
   lte-ue-config
+{%- if slapparameter_dict.get('enable_amarisoft', True) %}
   lte-ue-service
+{%- endif %}
   nginx-launcher
   nginx-graceful
   monitor-base
@@ -90,10 +92,15 @@ inline =
   tail -c 1M ${:ue-log} > ${:ue-log}.tmp;
   sync ${:ue-log}.tmp;
   mv -f ${:ue-log}.tmp ${:ue-log};
+  # exec: supervisord waits for the end of the process that it started, so this
+  # process must be lteue. Otherwise the next lteue can start before this one
+  # releases its ports and its SDR devices.
 {%- if slapparameter_dict.get('power_on', False) %}
-  echo "power_on" | sudo -n {{ amarisoft['ue_dir'] }}/lteue ${directory:etc}/ue.cfg >> ${:ue-log} 2>> ${:ue-log};
+  exec sudo -n {{ amarisoft['ue_dir'] }}/lteue ${directory:etc}/ue.cfg >> ${:ue-log} 2>> ${:ue-log} << EOF
+  power_on
+  EOF
 {%- else %}
-  {{ amarisoft['ue_dir'] }}/lteue ${directory:etc}/ue.cfg >> ${:ue-log} 2>> ${:ue-log};
+  exec {{ amarisoft['ue_dir'] }}/lteue ${directory:etc}/ue.cfg >> ${:ue-log} 2>> ${:ue-log};
 {%- endif %}
 
 ### User Equipment (UE)

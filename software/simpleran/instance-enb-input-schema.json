@@ -607,6 +607,12 @@
       "title": "Amarisoft Version",
       "description": "Force amarisoft version",
       "type": "string"
+    },
+    "enable_amarisoft": {
+      "title": "Enable Amarisoft",
+      "description": "Run the Amarisoft programs of the instance. If false, the instance keeps its other parameters and runs no Amarisoft program.",
+      "type": "boolean",
+      "default": true
     }
   },
   "$defs": {

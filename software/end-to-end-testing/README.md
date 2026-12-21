@@ -12,7 +12,10 @@ This software release is used to run end-to-end test of SlapOS softwares on an a
   "tests": [
   {
     "url": "<url of test1 script>",
-    "md5sum": "MD5sum of test1 script"
+    "md5sum": "MD5sum of test1 script",
+    "parameter_list": [
+      {"key": "<name of a parameter of test1>", "value": "<value, a string>"}
+    ]
   },
   {
     "url": "<url of test2 python script>",
@@ -22,6 +25,11 @@ This software release is used to run end-to-end test of SlapOS softwares on an a
   ]
 }
 ```
+
+`parameter_list` is optional. The instance writes it to a JSON file, and gives the path of this file to the test in the
+environment variable `SLAPOS_E2E_TEST_PARAMETER_FILE`. Use `parameter_list` for the values that depend on a machine and
+for the secrets: keys, certificates, IP addresses, computer GUIDs and instance names. Do not write these values in a test.
+
 Example:
 (`e2e-parameters.json`)
 ```
@@ -59,13 +67,66 @@ There are 3 example tests available in end-to-end testing SR:
 - test_health.py
   Request a Monitor instance with published SR and log promises output
 
-The `tests` directory has more tests, for example:
+The `tests` directory also has the tests of Simpleran. Their names start with `test_simpleran`:
+- test_simpleran_ors_16port_multiband.py
+  Connect a simulated UE to an eNB / gNB with the configurations of the ORS, on one machine. The machine needs an SDR
+  board that supports all the FR1 bands. A test of an ORS Duo with MIMO 4x4 and a UE needs 16 RF ports
+- test_simpleran_ors.py
+  Apply configurations to a real ORS (ORS Classic or ORS Duo), without UE
 - test_simpleran_rf.py
   Measure the radio of two simpleran nodes (A and B) in both directions and write a report (see below)
+- test_simpleran_lopcomm.py
+  Test Lopcomm radio units
 
 All tests should be written in Python with a `.py` extension and should have names that start with `test_`.
+The name of a Simpleran test must start with `test_simpleran`.
 
-### test_simpleran_rf.py
+### Simpleran tests
+
+test_simpleran_ors_16port_multiband.py, test_simpleran_ors.py and test_simpleran_rf.py use `simpleran_e2e.py`, which the
+software release installs next to the tests. A test does not wait for the cron of the test machines: it sends a request,
+and then runs `slapos node instance` on the machine with SSH.
+
+Parameters of each of these tests, in `parameter_list`:
+
+- `simpleran_commit`: full hash of the commit to test. It must be in the git remote `local` of `/opt/slapos-sr`, on each
+  machine.
+- `ssh_private_key`: Ed25519 private key to connect as root to the machines
+- `machines`: JSON list of the machines, `[{"computer_guid": "COMP-XXX", "ssh_ip": "<ip>", "ssh_host_key": "ssh-ed25519 <key>"}]`
+
+What a test does to each machine:
+
+1. It stops cron. A systemd timer starts cron again after 8 hours if the test is killed.
+2. It checks out `simpleran_commit` in `/opt/slapos-sr` and builds the software releases of the test. `/opt/slapos-sr`
+   stays on this commit, without a branch. The test fails if a tracked file of `/opt/slapos-sr` has changes.
+3. It disables the Amarisoft programs of the other simpleran instances of the machine, with their parameters:
+   `enable_cell` of each cell for the `enb-gnb` and `test-model` software types, and `enable_amarisoft` for the other
+   software types. The instances stay started, and keep their other parameters. The Amarisoft programs stay disabled
+   after the test. The test also builds the software releases of these instances if they are in `/opt/slapos-sr`. It
+   fails if an Amarisoft program still runs.
+4. It starts the instances of the test. Then each request is processed at once, and the promises of the instance must
+   pass.
+5. It starts cron again.
+
+Two of these tests must not run at the same time on the same machine.
+
+#### Tests of download-amarisoft
+
+test_simpleran_ors_16port_multiband.py and test_simpleran_ors.py have the tests of `DownloadAmarisoftTest`
+(`simpleran_e2e.py`). They check the script that installs the Amarisoft programs in a partition:
+
+- `test_download_amarisoft_1_install`: stop the instances, empty their partitions, and install them again. The promises
+  must pass. The programs, their capabilities, the license and the FPGA file must be correct. The previous content of
+  the partitions stays in `/srv/simpleran-e2e-backup` during the test. If the installation fails, the test puts this
+  content back, and the content of the failed installation stays in `/srv/simpleran-e2e-backup/<partition>.failed`.
+- `test_download_amarisoft_2_no_restart`: `slapos node instance --force` must not restart the Amarisoft programs, and
+  must not replace the programs or the licenses.
+- `test_download_amarisoft_3_next_check`: one hour after the download, the script looks for a new version. It must
+  download nothing if there is no new version, and then wait one hour again.
+- `test_download_amarisoft_4_power_cut`: the script must repair the directories that a power cut leaves during an
+  installation.
+
+#### test_simpleran_rf.py
 
 Each side (A and B) has an instance of the `enb-gnb` software type and an instance of the `view` software type of
 software/simpleran/software-ors.cfg, on the computer of the side:
@@ -100,9 +161,9 @@ Before the test:
   and the view of the other side (lteview uses an lteenb or an lteue license). If A and B are on the same computer, this
   computer needs two licenses;
 - the computers of A and B can get the unpatched Amarisoft build, which supports the SDR100 boards;
-- no other instance uses the SDRs of the test.
+- no program other than simpleran instances uses the SDRs of the test.
 
-The instances stay in the stopped state after the test, for the next run.
+The instances stay after the test, for the next run. Their Amarisoft programs are disabled.
 
 Once your test is prepared, you have the option to input a URL and its corresponding md5sum as parameters. This will enable the end-to-end testing instance to automatically detect the test.
 
@@ -154,4 +215,4 @@ Q1. What is the difference between `slapos-sr-testing` and `end-to-end-testing`?
 
 - end-to-end-testing requests SRs on the actual master, in real compute nodes (COMP-XXX). To do this it needs a slapos certificate which is passed as instance parameter to end-to-end-testing instance in the test suite.
 
-So unlike slapos-sr-testing, end-to-end-testing does not contain the SRs it tests, it merely runs the python tests scripts (like mentioned `test_kvm.py`) and integrates with the ERP5 test suite. This also means we cannot access the files in the partition of the tested SRs, as those are on other computers. All we have access to is what a normal user requesting on panel would have access to.
+So unlike slapos-sr-testing, end-to-end-testing does not contain the SRs it tests, it merely runs the python tests scripts (like mentioned `test_kvm.py`) and integrates with the ERP5 test suite. This also means we cannot access the files in the partition of the tested SRs, as those are on other computers. All we have access to is what a normal user requesting on panel would have access to. The simpleran tests are an exception: they have an SSH key of the test machines.

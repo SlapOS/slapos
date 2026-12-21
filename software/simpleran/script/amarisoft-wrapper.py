@@ -130,6 +130,15 @@ if options.get('error'):
             publish['0-INFO.state'] = f'{service_name} is not currently running.'\
               f' An error occured during parameter parsing with the current configuration,'\
               f' please check the error and fix the parameters.'
+elif options.get('disabled') == 'true':
+    # supervisord stops a service that is not in the service directory
+    for path in os.listdir(options['service-directory']):
+        if path.startswith(f'{amarisoft_service}-service-'):
+            os.remove(os.path.join(options['service-directory'], path))
+    fsync_dir(options['service-directory'])
+    if amarisoft_service == 'lteenb':
+        remove_enb_gnb_publish(publish)
+    publish['0-INFO.state'] = f'{service_name} is disabled by the parameters'
 else:
     # Check if the generated configuration files have changed
     new_hash = hash_file_list(dry_config_file_list)

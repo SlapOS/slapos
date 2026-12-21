@@ -244,11 +244,32 @@ def haproxy_save_server_state():
 
 
 # counters of "show resolvers" for each nameserver: a query without reply
-# increases only "sent"
-RESOLVER_ANSWER_COUNTER_LIST = ('valid', 'nx')
+# increases only "sent"; "any_err" counts answers without record of the
+# queried type, as for a name having only an IPv6 address
+RESOLVER_ANSWER_COUNTER_LIST = ('valid', 'nx', 'any_err')
 RESOLVER_ERROR_COUNTER_LIST = (
   'snd_error', 'refused', 'other', 'invalid', 'too_big', 'truncated',
-  'any_err', 'cname_error', 'outdated')
+  'cname_error', 'outdated')
+# all names are resolved at once on each start of backend-haproxy, and beyond
+# this count the burst of queries exceeds what usual resolvers accept
+SUPPORTED_BACKEND_HOSTNAME_COUNT = 500
+
+
+def _haproxy_backend_hostname_count(stats_socket):
+  line_list = _haproxy_stats_command(
+    stats_socket, 'show servers state').splitlines()
+  header_list = [q for q in line_list if q.startswith('# ')]
+  if not header_list:
+    return 0
+  fqdn_index = header_list[0][2:].split().index('srv_fqdn')
+  hostname_set = set()
+  for line in line_list[1:]:
+    field_list = line.split()
+    if line.startswith('#') or len(field_list) <= fqdn_index:
+      continue
+    if field_list[fqdn_index] != '-':
+      hostname_set.add(field_list[fqdn_index])
+  return len(hostname_set)
 
 
 def haproxy_resolver_check():
@@ -305,6 +326,11 @@ def haproxy_resolver_check():
           'are not resolved:')
     for problem in problem_list:
       print('  ' + problem)
+    hostname_count = _haproxy_backend_hostname_count(stats_socket)
+    if hostname_count > SUPPORTED_BACKEND_HOSTNAME_COUNT:
+      print('backend-haproxy resolves %s backend hostnames, more than the %s '
+            'supported: its queries can overload the resolver of the node.' % (
+              hostname_count, SUPPORTED_BACKEND_HOSTNAME_COUNT))
     sys.exit(1)
 
 

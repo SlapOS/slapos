@@ -33,7 +33,7 @@ import requests
 import netaddr
 import subprocess
 
-from test import yamlpp_load, assertNoAmarisoftInit, ENB_COM_WS_PORT, VIEW_COM_WS_PORT
+from test import yamlpp_load, assertNoAmarisoftInit, assertExec, free_port, EnableAmarisoftTest, ENB_COM_WS_PORT, VIEW_COM_WS_PORT
 
 from slapos.testing.testcase import makeModuleSetUpAndTestCaseClass
 
@@ -41,9 +41,16 @@ setUpModule, ORSTestCase = makeModuleSetUpAndTestCaseClass(
     os.path.abspath(
         os.path.join(os.path.dirname(__file__), '..', 'software-ors.cfg')))
 
+# see free_port in test.py
+core_network_com_param_dict = {
+    'mme_com_ws_port': free_port('127.0.1.3'),
+    'ims_com_ws_port': free_port('127.0.1.5'),
+}
+
 core_network_param_dict = {
     'testing': True,
     'lte_mock': True,
+    **core_network_com_param_dict,
     "core_network_plmn": "00102",
     "network_name": "TEST",
     "network_short_name": "TEST"
@@ -247,7 +254,14 @@ def load_yaml_conf(slap, name):
       slap.instance_directory, '*', 'etc', name + '.cfg'))[0]
     return yamlpp_load(conf_file)
 
-class TestENBParameters(ORSTestCase):
+class TestENBParameters(EnableAmarisoftTest, ORSTestCase):
+  amarisoft_services = ('lteenb-service-',)
+
+  # the parameters disable all the cells
+  @classmethod
+  def disabled_parameters(cls, param):
+    return dict(param, cell1=dict(param['cell1'], enable_cell='Disable eNB'))
+
   @classmethod
   def getInstanceParameterDict(cls):
     return {'_': json.dumps(enb_param_dict)}
@@ -565,13 +579,31 @@ class TestORSView(ORSTestCase):
     self.assertTrue(record['locked'], record)
 
 
-class TestCoreNetworkParameters(ORSTestCase):
+class TestCoreNetworkParameters(EnableAmarisoftTest, ORSTestCase):
+  amarisoft_services = ('ltemme-service-', 'lteims-service-')
+
   @classmethod
   def getInstanceParameterDict(cls):
     return {'_': json.dumps(core_network_param_dict)}
   @classmethod
   def getInstanceSoftwareType(cls):
     return "core-network"
+
+  # the core network does not use the SDR board: it needs the unpatched build
+  def test_download_amarisoft(self):
+    path = glob.glob(os.path.join(
+      self.slap.instance_directory, '*', 'etc', 'run', 'download-amarisoft'))[0]
+    with open(path) as f:
+      args = [a for a in f.read().split() if a != '\\']
+    self.assertEqual(args[-3:], ['1', 'core-network', '"$@"'])
+
+  # supervisord waits for the end of the program when it stops the service
+  def test_sh_wrapper_exec(self):
+    for name in ('mme', 'ims'):
+      path = glob.glob(os.path.join(
+        self.slap.instance_directory, '*', 'bin', 'as-%s-sh-wrapper' % name))[0]
+      assertExec(self, path, 'lte' + name)
+
   def test_mme_conf(self):
 
     conf = load_yaml_conf(self.slap, 'mme')
@@ -634,6 +666,7 @@ class TestCoreNetworkMonitorGadgetUrl(ORSTestCase):
     return {'_': json.dumps({
       'testing': True,
       'lte_mock': True,
+      **core_network_com_param_dict,
       'slave-list': []
     })}
 

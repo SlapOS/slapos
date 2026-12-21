@@ -40,7 +40,7 @@ parts =
   check-interface-up.py
 # Don't add these sections during unit tests as there is no TUN IPv4 available
 {% if not slapparameter_dict.testing %}
-{%-  if slapparameter_dict.get('ims_pdn') %}
+{%-  if slapparameter_dict.get('ims_pdn') and slapparameter_dict.get('enable_amarisoft', True) %}
   ims-mms-listen-promise
 {%-  endif%}
 {%-  for i in range(slapparameter_dict.iperf3) %}
@@ -139,8 +139,10 @@ inline =
   # Add start date, written atomically to survive a power cut
   date +"%Y%m%d.%T" > ${:start-date}.tmp && sync ${:start-date}.tmp && mv -f ${:start-date}.tmp ${:start-date}
 
-  # Start lte{{ name }}
-  {{ amarisoft[name + '_dir'] }}/lte{{ name }} ${directory:etc}/{{ name }}.cfg 2>&1 >> ${:info-log}
+  # Start lte{{ name }}. exec: supervisord waits for the end of the process that
+  # it started, so this process must be lte{{ name }}. Otherwise the next one can
+  # start before this one releases its ports.
+  exec {{ amarisoft[name + '_dir'] }}/lte{{ name }} ${directory:etc}/{{ name }}.cfg 2>&1 >> ${:info-log}
 
 [as-{{ name }}-service]
 recipe = slapos.recipe.build
@@ -157,6 +159,9 @@ ws-url = ws://{{ slapparameter_dict[name + '_com_url'] }}
 ws-password = ${ws-{{ name }}-websocket-password:passwd}
 {%- if slapparameter_dict.get('error') %}
 error = {{ slapparameter_dict.get('error') }}
+{%- endif %}
+{%- if not slapparameter_dict.get('enable_amarisoft', True) %}
+disabled = true
 {%- endif %}
 script-path = {{ amarisoft_wrapper }}
 amarisoft-config-file = ${as-{{ name }}-config:output}

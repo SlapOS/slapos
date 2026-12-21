@@ -82,11 +82,11 @@ inline =
 
   $(date "+[%Y/%m/%d %T.%N %Z] Starting eNB...")
   PCB: $(for o in t b v s ; do
-           sudo -n {{ sdr['dir'] }}/get-sdr-info -$o 2> /dev/null ; printf " "
+           sudo -n {{ amarisoft['script_dir'] }}/get-sdr-info -$o 2> /dev/null ; printf " "
          done)
   System info: $(uname -a)
   ./sdr_util version:
-  $({{ amarisoft['sdr_dir'] }}/sdr_util version)
+  $({{ amarisoft['sdr_dir'] }}/sdr_util -c {{ i }} version)
   
   EOF
   /bin/sh {{ amarisoft_log_rotate_sh }} \

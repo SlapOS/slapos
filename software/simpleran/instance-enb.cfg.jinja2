@@ -51,6 +51,9 @@
 {%- endfor %}
 {%- do slapparameter_dict.update({"com_url": slapparameter_dict.com_addr + ":" + str(slapparameter_dict.com_ws_port)}) %}
 {%- set B = xbuildout.encode %}
+{#- without Amarisoft program, do not run the services and the promises that
+    use its remote API #}
+{%- set enable_amarisoft = slapparameter_dict.get('enable_amarisoft', True) %}
 
 
 [buildout]
@@ -62,7 +65,7 @@ parts =
   enb-service
   enb-rotate-service
   run-publish-buildout
-{%- if slapparameter_dict.xlog_enabled %}
+{%- if slapparameter_dict.xlog_enabled and enable_amarisoft %}
   xamari-xlog-service
 {%- endif %}
   request-wendelin-telecom-shared
@@ -71,16 +74,20 @@ parts =
   check-xlog-fluentbit-forward-host.py
   check-xlog-fluentbit-health.py
 {%- endif %}
-{%- if slapparameter_dict.get('gps_sync', False) %}
+{%- if slapparameter_dict.get('gps_sync', False) and enable_amarisoft %}
   check-gps-lock.py
 {%- endif %}
   nginx-launcher
   nginx-graceful
+{%- if enable_amarisoft %}
   check-baseband-latency.py
-{%- if slapparameter_dict.check_core_network %}
+{%-   if slapparameter_dict.check_core_network %}
   check-core-network.py
+{%-   endif %}
 {%- endif %}
+{%- if enable_amarisoft or slapparameter_dict.get('error') %}
   check-configuration-error.py
+{%- endif %}
   monitor-base
   ${:extra-parts}
 
@@ -168,6 +175,19 @@ pidfile = ${directory:run}/enb.pid
 hash-files =
   ${enb-rotate-sh-wrapper:output}
 
+{#- sdr_util must only open the SDR devices of this instance: libsdr resets the
+    DMA header setting of a device when it closes it, and this breaks a
+    program, such as lteue, that initializes the device at the same time. #}
+{%- set sdr_dev_list = [] %}
+{%- for ru_ref, iru in rulib.iru_dict|dictsort %}
+{%-   set ru = iru['_'] %}
+{%-   if ru.ru_link_type == 'sdr' %}
+{%-     do sdr_dev_list.extend(ru.sdr_dev_list) %}
+{%-   elif ru.ru_link_type == 'cpri' %}
+{%-     do sdr_dev_list.append(ru.cpri_link.sdr_dev) %}
+{%-   endif %}
+{%- endfor %}
+
 [enb-sh-wrapper]
 recipe = slapos.recipe.template
 output = ${directory:bin}/${:_buildout_section_name_}
@@ -189,11 +209,13 @@ inline =
 
   $(date "+[%Y/%m/%d %T.%N %Z] Starting eNB...")
   PCB: $(for o in t b v s ; do
-           sudo -n {{ sdr['dir'] }}/get-sdr-info -$o 2> /dev/null ; printf " "
+           sudo -n {{ amarisoft['script_dir'] }}/get-sdr-info -$o 2> /dev/null ; printf " "
          done)
   System info: $(uname -a)
   ./sdr_util version:
-  $({{ amarisoft['sdr_dir'] }}/sdr_util version)
+{%- for n in sdr_dev_list | unique | sort %}
+  $({{ amarisoft['sdr_dir'] }}/sdr_util -c {{ n }} version)
+{%- endfor %}
   
   EOF
   # Remove obsolete logs
@@ -203,8 +225,10 @@ inline =
   # Add start date, written atomically to survive a power cut
   date +"%Y%m%d.%T" > ${:start-date}.tmp && sync ${:start-date}.tmp && mv -f ${:start-date}.tmp ${:start-date}
 
-  # Start lteenb
-  {{ amarisoft['enb_dir'] }}/lteenb ${directory:etc}/enb.cfg 2>&1 >> ${:info-log}
+  # Start lteenb. exec: supervisord waits for the end of the process that it
+  # started, so this process must be lteenb. Otherwise the next lteenb can start
+  # before this one releases its ports and its SDR devices.
+  exec {{ amarisoft['enb_dir'] }}/lteenb ${directory:etc}/enb.cfg 2>&1 >> ${:info-log}
 
 [enb-service]
 recipe = slapos.recipe.build
@@ -244,6 +268,9 @@ ws-url = ws://{{ slapparameter_dict.com_url }}
 ws-password = ${websocket-password:passwd}
 {%- if slapparameter_dict.get('error') %}
 error = {{ slapparameter_dict.get('error') }}
+{%- endif %}
+{%- if not enable_amarisoft %}
+disabled = true
 {%- endif %}
 script-path = {{ amarisoft_wrapper }}
 amarisoft-config-file = ${enb-config:output}

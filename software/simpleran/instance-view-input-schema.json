@@ -231,6 +231,9 @@
       "description": "Installed Amarisoft version to use, e.g. 2026-09-11.1790341605.",
       "type": "string"
     },
+    "enable_amarisoft": {
+      "$ref": "instance-enb-input-schema.json#/properties/enable_amarisoft"
+    },
     "name": {
       "title": "Name",
       "description": "Monitor title.",

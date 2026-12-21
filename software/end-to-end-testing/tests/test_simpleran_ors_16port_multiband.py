@@ -1,80 +1,70 @@
-import base64
 import json
 import hashlib
 import hmac
-import os
-import random
 import time
-import slapos.testing.e2e as e2e
-from io import StringIO
-from paramiko import Ed25519Key, PKey, RejectPolicy, SSHClient
+from simpleran_e2e import DownloadAmarisoftTest, SimpleranTestCase
 from websocket import create_connection
 from websocket import _exceptions
 
-CHECK_PROMISE      = True       # Disable to run tests faster
-RESET              = True       # Disable this if you already have the services in a good state to quickly run a single test
-LOCK               = False      # Disable to run tests faster, activates lock mechanism to prevent conflict if two tests run at the same time on the same services
+# End to end tests of Simpleran: an eNB / gNB, a core network and a simulated
+# UE run on one machine.
+#
+# The machine needs an SDR board that supports all the FR1 bands. A test of an
+# ORS Duo with MIMO 4x4 and a UE needs 16 RF ports.
+#
+# Test parameters, with those of simpleran_e2e.py (machines has one machine):
+#   enb_gnb_instance_name, core_network_instance_name,
+#   core_network_sim_instance_name, ue_instance_name, ue_cell_instance_name,
+#   ue_ue_instance_name: instances that exist
+
 DEBUG              = False      # Sleep for 20 minutes after failure to give time to debug
 MAX_RETRY          = 3          # Max retries to connect UE after services have been checked
-RERUN_TEST         = 1767374328 # Increase to force test suite to run test again
+RERUN_TEST         = 1767374329 # Increase to force test suite to run test again
+ONLY_TESTS         = [] # Set test names to run only these tests while debugging
 
-RESET_DONE = False
+READY_TIMEOUT      = 120        # Seconds to wait for the websockets of lteenb and lteue
+CONNECT_TIMEOUT    = 10         # Seconds to wait for the IP address of the UE
+SDR_TIMEOUT        = 10         # Seconds to wait for the first TX samples of the UE
+PLMN               = "99999"
 
-class WebsocketTestClass(e2e.EndToEndTestCase):
-    @classmethod
-    def setUpClass(cls):
-        global RESET_DONE
-        try:
-            super().setUpClass()
+class WebsocketTestClass(SimpleranTestCase):
 
-            cls.logger.info("Setting up class")
-
-            with open(os.environ['SLAPOS_E2E_TEST_PARAMETER_FILE'], 'r') as f:
-                parameter_dict = json.load(f)
-            cls.logger.info(json.dumps(parameter_dict, indent=4))
-            for key in parameter_dict:
-                cls.logger.info(repr((key, parameter_dict[key])))
-                setattr(cls, key, parameter_dict[key])
-            cls.init_ssh_client()
-
-            # Retry configurations
-            cls.max_retries = 1
-            cls.retry_delay = 1  # seconds
-
-            cls.reset_parameters()
-
-            # Update gNB and UE to disable them to make sure they restart
-            if RESET:
-                for ref in cls.parameters:
-                    if LOCK:
-                        cls.logger.info(f"Resetting {ref}")
-                        cls.update_service(ref, "started", parameters=cls.parameters[ref], lock=True)
-                    else:
-                        if not RESET_DONE:
-                            cls.logger.info(f"Resetting {ref}")
-                            cls.update_service(ref, "started", parameters=cls.parameters[ref], lock=False)
-                RESET_DONE = True
-                time.sleep(60)
-
-        except Exception as e:
-            cls.logger.error("Error during setup: " + str(e))
-            # Ensure cleanup
-            cls.tearDownClass()
-            raise
+    required_parameters = SimpleranTestCase.required_parameters + (
+        "enb_gnb_instance_name", "core_network_instance_name",
+        "core_network_sim_instance_name", "ue_instance_name",
+        "ue_cell_instance_name", "ue_ue_instance_name")
 
     @classmethod
-    def init_ssh_client(cls):
-        with StringIO(cls.ssh_private_key) as ssh_key_f:
-            private_key = Ed25519Key.from_private_key(ssh_key_f)
-        host_key_type, host_key_string = cls.ssh_host_key.split(' ')
-        host_key = PKey.from_type_string(host_key_type, base64.b64decode(host_key_string))
+    def initial_requests(cls):
+        cls.reset_parameters()
+        cls.base_requests = {
+            ref: cls.existing_request(cls.instance_name(ref))
+            for ref in cls.parameters}
+        return [cls.service_request(ref) for ref in cls.parameters]
 
-        client = SSHClient()
-        client.set_missing_host_key_policy(RejectPolicy())
-        client.get_host_keys().add(cls.ssh_ip, host_key_type, host_key)
+    @classmethod
+    def tearDownClass(cls):
+        cls.close_ue_websocket_connection()
+        cls.close_enb_websocket_connection()
+        cls.close_core_network_websocket_connection()
+        cls.close_ims_websocket_connection()
+        super().tearDownClass()
 
-        cls.ssh_client = client
-        cls.ssh_private_key = private_key
+    @classmethod
+    def instance_name(cls, ref):
+        return getattr(cls, f"{ref.replace('#', '_').replace('-', '_')}_instance_name")
+
+    @classmethod
+    def service_request(cls, ref):
+        return dict(cls.base_requests[ref], state="started",
+                    parameters={"_": json.dumps(cls.parameters[ref])})
+
+    @classmethod
+    def apply(cls, *refs, **kw):
+        """apply requests the instances with cls.parameters and processes
+        them. It returns the connection parameters by instance name."""
+        cls.logger.info(f"Apply {', '.join(refs)}")
+        return cls.request_and_apply([cls.service_request(ref) for ref in refs], **kw)
 
     @classmethod
     def setup_websocket_connection(cls, name, ws_host, ws_port, ws_pass):
@@ -82,7 +72,7 @@ class WebsocketTestClass(e2e.EndToEndTestCase):
 
         cls.logger.info(f"{name} Websocket URL: {ws_url}")
 
-        ws = create_connection(ws_url)
+        ws = create_connection(ws_url, timeout=30)
         cls.logger.info(f"{name} Websocket connection established.")
         data = json.loads(ws.recv())
         res = hmac.new(
@@ -98,7 +88,7 @@ class WebsocketTestClass(e2e.EndToEndTestCase):
 
     @classmethod
     def setup_ue_websocket_connection(cls):
-        connection_params = cls.getInstanceInfos(cls.ue_instance_name).connection_dict
+        connection_params = cls.connection_parameters(cls.ue_instance_name)
         ws_host = connection_params.get("websocket-hostname")
         ws_port = connection_params.get("websocket-port")
         ws_pass = connection_params.get("websocket-password")
@@ -106,7 +96,7 @@ class WebsocketTestClass(e2e.EndToEndTestCase):
 
     @classmethod
     def setup_enb_websocket_connection(cls):
-        connection_params = cls.getInstanceInfos(cls.enb_gnb_instance_name).connection_dict
+        connection_params = cls.connection_parameters(cls.enb_gnb_instance_name)
         ws_host = connection_params.get("URL.websocket-hostname")
         ws_port = connection_params.get("URL.websocket-port")
         ws_pass = connection_params.get("URL.websocket-password")
@@ -114,7 +104,7 @@ class WebsocketTestClass(e2e.EndToEndTestCase):
 
     @classmethod
     def setup_core_network_websocket_connection(cls):
-        connection_params = cls.getInstanceInfos(cls.core_network_instance_name).connection_dict
+        connection_params = cls.connection_parameters(cls.core_network_instance_name)
         ws_host = connection_params.get("URL.websocket-mme-hostname")
         ws_port = connection_params.get("URL.websocket-mme-port")
         ws_pass = connection_params.get("URL.websocket-mme-password")
@@ -122,77 +112,11 @@ class WebsocketTestClass(e2e.EndToEndTestCase):
 
     @classmethod
     def setup_ims_websocket_connection(cls):
-        connection_params = cls.getInstanceInfos(cls.core_network_instance_name).connection_dict
+        connection_params = cls.connection_parameters(cls.core_network_instance_name)
         ws_host = connection_params.get("URL.websocket-ims-hostname")
         ws_port = connection_params.get("URL.websocket-ims-port")
         ws_pass = connection_params.get("URL.websocket-ims-password")
         cls.ims_ws = cls.setup_websocket_connection("IMS", ws_host, ws_port, ws_pass)
-
-    @classmethod
-    def update_service(cls, name, state, parameters=None, lock=None):
-        sr_type = name.split("#")[0]
-        shared = "#" in name
-        name = name.replace("#", "_").replace("-", "_")
-        instance_name = getattr(cls, f"{name}_instance_name")
-        instance_infos = cls.getInstanceInfos(instance_name)
-        if parameters:
-          parameters = {"_": json.dumps(parameters)}
-        else:
-          parameters = {"_": json.dumps(instance_infos.parameter_dict.get("_", {}))}
-
-        # Lock mechanism, only for non shared instances
-        while lock and not shared:
-          cls.logger.info(f"Waiting for lock to be released for {instance_name}...")
-          lock = time.time()
-          if sr_type == "enb-gnb":
-            previous_lock = float(instance_infos.parameter_dict.get("_", {}).get("management", {}).get("lock", 0))
-          else:
-            previous_lock = float(instance_infos.parameter_dict.get("_", {}).get("lock", 0))
-          # If previous lock is more than 6 hours old, then we assume the previous
-          # test exited without properly releasing the lock
-          if (lock - previous_lock) > (3600 * 6):
-            parameters = json.loads(parameters.get("_", {}))
-            if sr_type == "enb-gnb":
-              parameters.setdefault("management", {})["lock"] = str(lock)
-            else:
-              parameters["lock"] = str(lock)
-            parameters = {"_": json.dumps(parameters)}
-            break
-          # Sleep a random amount between 1 and 10 minutes to avoid multiple test
-          # suites getting the lock at the same time
-          time.sleep(random.randint(60, 10 * 60))
-          instance_infos = cls.getInstanceInfos(instance_name)
-        # Unlock
-        if lock == False:
-          parameters = json.loads(parameters.get("_", {}))
-          if sr_type == "enb-gnb":
-            parameters.setdefault("management", {}).pop("lock", None)
-          else:
-            parameters.pop("lock", None)
-          parameters = {"_": json.dumps(parameters)}
-
-        args = [instance_infos.software_url, instance_name,]
-        kwargs = {
-                      "shared"                : shared,
-                      "partition_parameter_kw": parameters,
-                      "software_type"         : sr_type,
-                      "state"                 : state,}
-        cls.logger.info("args = {}, kwargs = {}".format(repr(args), repr(kwargs)))
-
-        cls.retry_request(cls.request, *args, **kwargs)
-
-    @classmethod
-    def retry_request(cls, func, *args, **kwargs):
-        for attempt in range(cls.max_retries):
-            try:
-                result = func(*args, **kwargs)
-                if result:
-                    return result
-            except Exception as e:
-                cls.logger.error(f"Error on attempt {attempt + 1}: {e}")
-            if attempt < cls.max_retries - 1:
-                time.sleep(cls.retry_delay)
-        return None
 
     @classmethod
     def close_ue_websocket_connection(cls):
@@ -229,18 +153,6 @@ class WebsocketTestClass(e2e.EndToEndTestCase):
                 cls.ims_ws.close()
             except _exceptions.WebSocketConnectionClosedException:
                 pass
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.close_ue_websocket_connection()
-        cls.close_enb_websocket_connection()
-        cls.close_core_network_websocket_connection()
-        cls.close_ims_websocket_connection()
-        if LOCK:
-          cls.update_service("enb-gnb", "stopped", lock=False)
-          cls.update_service("core-network", "stopped", lock=False)
-          cls.update_service("ue", "stopped", lock=False)
-        # Don"t call super().tearDownClass as we don"t want to destroy requested instances
 
     @classmethod
     def reset_parameters(cls):
@@ -360,10 +272,16 @@ class WebsocketTestClass(e2e.EndToEndTestCase):
         result = self.ue_recv()
         return list(result["cells"].values())[0]
 
-    def ue_check_cpu(self):
-        self.ue_send({"message": "stats", "rf": True})
-        result = self.ue_recv()
-        return bool(int(result["rf"]["tx_count"]))
+    def ue_check_sdr(self):
+        # tx_count stays 0 when the TRX SDR of the UE is stuck
+        t0 = time.time()
+        while True:
+            self.ue_send({"message": "stats", "rf": True})
+            if int(self.ue_recv()["rf"]["tx_count"]):
+                return True
+            if time.time() - t0 > SDR_TIMEOUT:
+                return False
+            time.sleep(1)
 
     def ue_quit(self):
         self.ue_send({"message": "quit"})
@@ -423,91 +341,95 @@ class WebsocketTestClass(e2e.EndToEndTestCase):
         self.ue_send({"message": "power_off", "ue_id": ue_id})
         self.ue_recv()
 
-class ORSTest(WebsocketTestClass):
+class ORSTest(DownloadAmarisoftTest, WebsocketTestClass):
 
-    def wait_until_ready(self, nr, dl_arfcn, wait_ue=True, wait_core_network=True):
+    def setUp(self):
+        super().setUp()
+        if ONLY_TESTS and self._testMethodName not in ONLY_TESTS:
+            self.skipTest("Not in ONLY_TESTS")
 
-        if CHECK_PROMISE:
-            self.logger.info("Waiting until instances are green")
-            time.sleep(5 * 60)
-            self.waitUntilGreen(self.enb_gnb_instance_name, timeout=60 * 2)
+    def wait_until_ready(self, nr, dl_arfcn, wait_ue=True):
+        """wait_until_ready waits until lteenb and lteue run the cell"""
+        def check():
+            enb_cell = self.enb_config_get_cell()
+            key = "dl_nr_arfcn" if nr else "dl_earfcn"
+            if enb_cell[key] != dl_arfcn:
+                raise ValueError(f"eNB / gNB {key} is {enb_cell[key]}, not {dl_arfcn}")
             if wait_ue:
-                self.waitUntilGreen(self.ue_instance_name, timeout=60 * 2)
-            if wait_core_network:
-                self.waitUntilGreen(self.core_network_instance_name, timeout=60 * 2)
-        else:
-            time.sleep(60)
-
-        for i in range(13):
-            if i == 12:
-                self.assertTrue(False, "Service was not ready in time")
-            try:
-                self.logger.info("Setup eNB Websocket")
-                self.setup_enb_websocket_connection()
-                if wait_ue:
-                    self.logger.info("Setup UE Websocket")
-                    self.setup_ue_websocket_connection()
-
-                if wait_ue and not self.ue_check_cpu():
+                ue_dl_arfcn = self.ue_config_get_cell()["dl_earfcn"]
+                if ue_dl_arfcn != dl_arfcn:
+                    raise ValueError(f"UE dl_earfcn is {ue_dl_arfcn}, not {dl_arfcn}")
+                if not self.ue_check_sdr():
                     self.logger.info("UE TRX SDR is stuck, lteue will restart")
                     self.ue_quit()
-                    time.sleep(20)
-                    raise Exception
+                    raise RuntimeError("UE TRX SDR is stuck")
+            self.logger.info(f"checked {key} is {dl_arfcn}")
 
-                enb_cell = self.enb_config_get_cell()
+        t0 = time.time()
+        while True:
+            try:
+                self.setup_enb_websocket_connection()
                 if wait_ue:
-                    ue_cell = self.ue_config_get_cell()
-                if nr:
-                    if enb_cell['dl_nr_arfcn'] != dl_arfcn:
-                        raise Exception
-                    if wait_ue and ue_cell['dl_earfcn'] != dl_arfcn:
-                        raise Exception
-                    self.logger.info(f"checked dl_nr_arfcn is {enb_cell['dl_nr_arfcn']}")
-                else:
-                    if enb_cell['dl_earfcn'] != dl_arfcn:
-                        raise Exception
-                    if wait_ue and ue_cell['dl_earfcn'] != dl_arfcn:
-                        raise Exception
-                    self.logger.info(f"checked dl_earfcn is {enb_cell['dl_earfcn']}")
-                break
+                    self.setup_ue_websocket_connection()
+                return check()
             except Exception as e:
-                self.logger.info(f"Exception: {e}")
-                time.sleep(10)
+                self.logger.info(f"Not ready: {e!r}")
+                if time.time() - t0 > READY_TIMEOUT:
+                    self.fail(f"Service was not ready in time: {e!r}")
+                time.sleep(1)
             finally:
                 self.close_enb_websocket_connection()
                 if wait_ue:
                     self.close_ue_websocket_connection()
 
-    def check_lteue_ip(self):
+    def download_amarisoft_requests(self):
+        ue_params = self.setup_enb_gnb(False, "B39", "TDD")
+        self.setup_ue(False, "TDD", ue_params, {})
+        return [self.service_request(ref) for ref in self.parameters]
 
-        retry = True
+    def start_enb_gnb(self, nr, dl_arfcn, *refs):
+        """start_enb_gnb waits until lteenb runs the cell, then starts refs
+        and waits until the promises pass. The promises run when lteenb is
+        ready: before, they can pass with the data of the previous lteenb."""
+        self.apply("enb-gnb", check_promise=False)
+        self.wait_until_ready(nr, dl_arfcn, wait_ue=False)
+        self.apply("enb-gnb", *refs, force=True)
 
+    def wait_ue_ip(self):
+        t0 = time.time()
+        while True:
+            result = self.ue_get()
+            if any("ipv4" in pdn for pdn in result.get("pdn_list", [])[:1]) or \
+                    time.time() - t0 > CONNECT_TIMEOUT:
+                return result
+            time.sleep(0.5)
+
+    def check_lteue_ip(self, connected_check=None):
         for i in range(MAX_RETRY):
-            if not retry:
-              break
-            retry = False
             ue_id = None
             try:
                 self.setup_ue_websocket_connection()
-                result = self.ue_get()
-                ue_id = result["ue_id"]
+                ue_id = self.ue_get()["ue_id"]
                 self.power_on(ue_id)
-                time.sleep(10)
-                result = self.ue_get()
-                if DEBUG and "pdn_list" not in result or "ipv4" not in result["pdn_list"][0]:
+                result = self.wait_ue_ip()
+                if DEBUG and ("pdn_list" not in result or "ipv4" not in result["pdn_list"][0]):
                     self.logger.info("UE did not connect, sleeping 20 minutes...")
                     time.sleep(1200)
                 self.assertIn("pdn_list", result, "UE didn't connect")
                 self.assertIn("ipv4", result["pdn_list"][0], "UE didn't get IPv4")
                 self.logger.info("UE connected with ip: " + result["pdn_list"][0]["ipv4"])
-            except (_exceptions.WebSocketConnectionClosedException, _exceptions.WebSocketBadStatusException, json.decoder.JSONDecodeError):
-                retry = True
-                self.power_off(ue_id)
+                if connected_check:
+                    connected_check()
+                return
+            except (_exceptions.WebSocketException, OSError, json.decoder.JSONDecodeError) as e:
+                self.logger.info(f"Websocket error, attempt {i + 1}: {e!r}")
+                if i == MAX_RETRY - 1:
+                    raise
             finally:
                 try:
-                    if ue_id:
-                      self.power_off(ue_id)
-                except _exceptions.WebSocketConnectionClosedException:
+                    if ue_id is not None:
+                        self.power_off(ue_id)
+                except (_exceptions.WebSocketException, OSError):
                     pass
                 self.close_ue_websocket_connection()
 
@@ -536,98 +458,64 @@ class ORSTest(WebsocketTestClass):
         self.parameters["enb-gnb"].setdefault("cell1", {}).update(enb_params.get("cell1", {}))
         self.parameters["enb-gnb"].setdefault("nodeb", {}).update(enb_params.get("nodeb", {}))
 
-    def check_enb_gnb(self, nr, band, bandwidth=None, freq=None, check={}, check_plmn="99999"):
-
-        self.logger.info("Update eNB / gNB parameters")
-        self.update_service("enb-gnb", "started", parameters=self.parameters["enb-gnb"], lock=False)
-        self.logger.info("Update Core Network parameters")
-        self.update_service("core-network", "started", parameters=self.parameters["core-network"], lock=False)
-
-        self.logger.info("Waiting until parameters update")
-        params = self.parameters["enb-gnb"]["cell1"]
-        for i in range(30):
-            time.sleep(10)
-            connection_params     = self.getInstanceInfos(self.enb_gnb_instance_name).connection_dict
-            connection_params_mme = self.getInstanceInfos(self.core_network_instance_name).connection_dict
-            plmn = connection_params_mme['CORE.plmn']
-            model = connection_params['HARDWARE.ors-version'].split(' ')[2]
-            try:
-              connection_parameter_bandwidth = float(connection_params.get('RADIO.bandwidth', " MHz").removesuffix(" MHz"))
-            except ValueError:
-              self.logger.info(f"Bandwidth missing in connection parameters")
-              continue
-            if bandwidth:
-                if bandwidth != connection_parameter_bandwidth:
-                    self.logger.info(f'{bandwidth} != {connection_parameter_bandwidth}')
-                    continue
-            if not model.startswith(band):
-                self.logger.info(f"{model} != {band}")
-                continue
-            if freq:
-                configured_freq = float(connection_params["RADIO.dl-frequency"].removesuffix(" MHz"))
-                if abs(configured_freq - freq) > 0.5:
-                    self.logger.info(f'{configured_freq} != {freq}')
-                    continue
-            if plmn != check_plmn:
-                self.logger.info(f'{plmn} != {check_plmn}')
-                continue
-            for c in check:
-                if connection_params.get(c) != check[c]:
-                    self.logger.info(f'{c} connection parameter mismatch: {connection_params[c]} != {check[c]}')
-                    break
-                else:
-                    self.logger.info(f'{c} connection parameter match: {connection_params[c]} = {check[c]}')
-            else:
-                break
-            continue
-        else:
-            self.assertTrue(False, "Service was not ready in time")
-        self.logger.info("Parameters updated")
-
-        float(connection_params['POWER.tx-gain'].removesuffix(" dB"))
-
+    def set_enb_gain(self, freq):
+        """set_enb_gain sets and returns the TX and RX gains for a frequency
+        in MHz: the cables lose more power on the high frequencies"""
         tx_gain = 80
         rx_gain = 44
-        tx_gain_gnb = 80
-        rx_gain_gnb = 44
-        tx_power_list = [
-            (500 ,  20.0),
-            (1000,  20.0),
-            (1500,  20.0),
-            (2000,  13.0),
-            (2500,  13.0),
-            (3000,  13.0),
-            (3500,  13.0),
-            (4000,  0),
-            (4500,  0),
-            (5000,  0),
-        ]
-        rx_power_list = [
-            (500 ,  9.0),
-            (1000,  9.0),
-            (1500,  9.0),
-            (2000,  8.0),
-            (2500,  8.0),
-            (3000,  8.0),
-            (3500,  6.0),
-            (4000,  6.0),
-            (4500,  1.0),
-            (5000,  0.0),
-        ]
-        for freq,db in tx_power_list:
-            if float(connection_params['RADIO.dl-frequency'].removesuffix(" MHz")) < freq:
+        for max_freq, db in [
+                (1500, 20.0),
+                (3500, 13.0)]:
+            if freq < max_freq:
                 tx_gain -= db
                 rx_gain -= db
-                tx_gain_gnb -= db
-                rx_gain_gnb -= db
                 break
-        self.parameters["enb-gnb"]["cell1"]["tx_gain"] = tx_gain_gnb
-        self.parameters["enb-gnb"]["cell1"]["rx_gain"] = rx_gain_gnb
+        self.parameters["enb-gnb"]["cell1"]["tx_gain"] = tx_gain
+        self.parameters["enb-gnb"]["cell1"]["rx_gain"] = rx_gain
         self.parameters["enb-gnb"]["cell1"].pop("tx_power_dbm", None)
+        return tx_gain, rx_gain
+
+    @staticmethod
+    def check_connection_parameters(connection_params, band, bandwidth, freq, check):
+        """check_connection_parameters returns the list of the connection
+        parameters that do not match the configuration"""
+        error_list = [f"{k}: {v}" for k, v in connection_params.items() if "-ERROR." in k and v]
+        model = connection_params["HARDWARE.ors-version"].split(" ")[2]
+        if not model.startswith(band):
+            error_list.append(f"{model} != {band}")
+        published_bandwidth = connection_params.get("RADIO.bandwidth", "")
+        if not published_bandwidth:
+            error_list.append("RADIO.bandwidth is missing")
+        elif bandwidth and float(published_bandwidth.removesuffix(" MHz")) != bandwidth:
+            error_list.append(f"{published_bandwidth} != {bandwidth} MHz")
+        if freq:
+            published_freq = connection_params["RADIO.dl-frequency"]
+            if abs(float(published_freq.removesuffix(" MHz")) - freq) > 0.5:
+                error_list.append(f"{published_freq} != {freq} MHz")
+        for key, value in check.items():
+            if connection_params.get(key) != value:
+                error_list.append(f"{key}: {connection_params.get(key)} != {value}")
+        return error_list
+
+    def check_enb_gnb(self, nr, band, bandwidth=None, freq=None, check={}, check_plmn=PLMN):
+
+        if freq:
+            # With the gains in the first request, lteenb starts only once
+            self.set_enb_gain(freq)
+        result = self.apply("core-network", "core-network#sim")
+        self.assertEqual(result[self.core_network_instance_name]["CORE.plmn"], check_plmn)
+        result = self.apply("enb-gnb", check_promise=False)
+        connection_params = result[self.enb_gnb_instance_name]
+        error_list = self.check_connection_parameters(connection_params, band, bandwidth, freq, check)
+        self.assertFalse(error_list, "Unexpected eNB / gNB connection parameters")
+        self.logger.info("Checked eNB / gNB connection parameters")
+
+        connection_parameter_bandwidth = float(connection_params["RADIO.bandwidth"].removesuffix(" MHz"))
+        gain = self.set_enb_gain(float(connection_params["RADIO.dl-frequency"].removesuffix(" MHz")))
 
         ue_params = {
-            "tx_gain": tx_gain,
-            "rx_gain": rx_gain,
+            "tx_gain": gain[0],
+            "rx_gain": gain[1],
             "bandwidth": connection_parameter_bandwidth,
         }
         if nr:
@@ -684,18 +572,59 @@ class ORSTest(WebsocketTestClass):
         self.parameters["ue#cell"]["ru"]["tx_gain"] = ue_params["tx_gain"]
         self.parameters["ue#cell"]["ru"]["rx_gain"] = ue_params["rx_gain"]
 
-    def check_ue_connect(self, nr, band, rf_mode, bandwidth=None, freq=None, enb_params={}, ue_cell_params={}, check={}):
+    def check_ue_connect(self, nr, band, rf_mode, bandwidth=None, freq=None, enb_params={}, ue_cell_params={}, check={},
+                         ue_sim_params={}, connected_check=None):
 
         self.logger.info(f"Checking following configuration: 5G={nr}, {band}, {rf_mode}, {bandwidth}, {freq}")
         ue_params = self.setup_enb_gnb(nr, band, rf_mode, bandwidth,
                                        freq=freq, enb_params=enb_params, check=check)
         self.setup_ue(nr, rf_mode, ue_params, ue_cell_params)
+        self.parameters["ue#ue"].update(ue_sim_params)
 
-        for ref in self.parameters:
-          self.update_service(ref, "started", parameters=self.parameters[ref], lock=False)
+        dl_arfcn = ue_params['dl_nr_arfcn'] if nr else ue_params['dl_earfcn']
+        self.start_enb_gnb(nr, dl_arfcn, "ue", "ue#cell", "ue#ue")
+        self.wait_until_ready(nr, dl_arfcn)
+        self.check_lteue_ip(connected_check=connected_check)
 
-        self.wait_until_ready(nr, ue_params['dl_nr_arfcn'] if nr else ue_params['dl_earfcn'])
-        self.check_lteue_ip()
+    def check_redcap_ue(self, redcap, bwp_id, n_rb_dl=None):
+        # Check on the gNB that the connected UE has the expected (e)RedCap
+        # type and uses the expected DL / UL BWP
+        try:
+            self.setup_enb_websocket_connection()
+            if n_rb_dl is not None:
+                enb_cell = self.enb_config_get_cell()
+                self.assertEqual(enb_cell['n_rb_dl'], n_rb_dl, "Unexpected gNB cell bandwidth")
+            for i in range(10):
+                self.enb_send({"message": "ue_get", "stats": True})
+                ue_list = self.enb_recv().get("ue_list", [])
+                if ue_list and ue_list[0].get("cells"):
+                    break
+                time.sleep(1)
+            self.assertEqual(len(ue_list), 1, f"{len(ue_list)} UE are connected to the gNB instead of 1")
+            ue = ue_list[0]
+            self.logger.info(f"gNB UE: redcap={ue.get('redcap')} eredcap={ue.get('eredcap')} cells={ue.get('cells')}")
+            self.assertEqual(ue.get("redcap", False),  redcap == "redcap",  "Unexpected gNB redcap UE flag")
+            self.assertEqual(ue.get("eredcap", False), redcap == "eredcap", "Unexpected gNB eredcap UE flag")
+            cell = ue["cells"][0]
+            self.assertEqual(cell.get("dl_bwp_id", 0), bwp_id, "Unexpected UE DL BWP")
+            self.assertEqual(cell.get("ul_bwp_id", 0), bwp_id, "Unexpected UE UL BWP")
+        finally:
+            self.close_enb_websocket_connection()
+
+    def check_redcap_connect(self, band, rf_mode, bandwidth, freq, redcap, bwp_id, n_rb_dl=None):
+        # The default 10 s inactivity timer can release the UE RRC connection
+        # before the gNB check runs, so keep the UE connected longer
+        self.parameters["enb-gnb"]["inactivity_timer"] = 60000
+        try:
+            self.check_ue_connect(True, band, rf_mode, bandwidth, freq=freq,
+                enb_params={"cell1": {"enable_redcap": True}},
+                ue_sim_params={"redcap": redcap},
+                connected_check=lambda: self.check_redcap_ue(redcap, bwp_id, n_rb_dl))
+        finally:
+            # Parameters are shared by all tests: restore the defaults
+            self.parameters["enb-gnb"].pop("inactivity_timer", None)
+            self.parameters["enb-gnb"]["cell1"].pop("enable_redcap", None)
+            self.parameters["ue#ue"].pop("redcap", None)
 
     def check_vonr_established(self, core_network_ue_list, ims_user_list, gnb_ue_list):
         if len(gnb_ue_list) != 1:
@@ -732,26 +661,18 @@ class ORSTest(WebsocketTestClass):
     def check_error_handling(self, nr, invalid_enb_params, expected_error, error_key):
         # First setup a normal B38 or N41 config
         self.logger.info(f"Setup valid {'N41' if nr else 'B38'} configuration")
-        self.setup_enb_gnb(nr, 'B38', 'TDD', check={"RADIO.band": "n41" if nr else "b38"})
+        ue_params = self.setup_enb_gnb(nr, 'B38', 'TDD', check={"RADIO.band": "n41" if nr else "b38"})
+        self.start_enb_gnb(nr, ue_params['dl_nr_arfcn'] if nr else ue_params['dl_earfcn'])
 
         # Then, setup invalid B39 or N39 config
         self.logger.info("Setup invalid N39 configuration")
         self.config_enb_gnb(nr, 'B39', 'TDD', enb_params=invalid_enb_params)
 
-        self.logger.info("Update eNB / gNB parameters")
-        self.update_service("enb-gnb", "started", parameters=self.parameters["enb-gnb"], lock=False)
-
-        self.logger.info("Waiting until parameters update")
-        for i in range(30):
-            time.sleep(10)
-            connection_params = self.getInstanceInfos(self.enb_gnb_instance_name).connection_dict
-            error = connection_params.get(error_key, '')
-            if expected_error in error:
-                self.logger.info(f'"{error}" contains "{expected_error}"')
-                break
-            self.logger.info(f'"{error}" does not contain "{expected_error}"')
-        else:
-            self.assertTrue(False, f'Connection Parameter {error_key} does not contain following expected error: "{expected_error}"')
+        # The invalid configuration makes a promise fail
+        result = self.apply("enb-gnb", check_promise=False)
+        error = result[self.enb_gnb_instance_name].get(error_key, '')
+        self.assertIn(expected_error, error, f"Unexpected connection parameter {error_key}")
+        self.logger.info(f'"{error}" contains "{expected_error}"')
 
         # Check that previous lteenb is still running with working N41 configuration
         try:
@@ -885,6 +806,17 @@ class ORSTest(WebsocketTestClass):
     def test_nr_B38_50(self):
         self.check_ue_connect(True, 'B38', 'TDD', 50, freq=2595)
 
+    def test_nr_redcap_B38_20(self):
+        self.check_redcap_connect('B38', 'TDD', 20, 2581, 'redcap', bwp_id=0)
+    def test_nr_eredcap_B38_50(self):
+        # (e)RedCap UE uses the 20 MHz RedCap BWP #1 of the 50 MHz cell
+        self.check_redcap_connect('B38', 'TDD', 50, 2595, 'eredcap', bwp_id=1, n_rb_dl=133)
+    def test_nr_redcap_on_normal_ue_B38_50(self):
+        # Normal NR UE keeps the full 50 MHz BWP #0 when RedCap is enabled
+        self.check_redcap_connect('B38', 'TDD', 50, 2595, 'none', bwp_id=0, n_rb_dl=133)
+    def test_nr_redcap_B28_5(self):
+        self.check_redcap_connect('B28', 'FDD', 5, 781, 'redcap', bwp_id=0)
+
     def test_lte_B28(self):
         self.check_ue_connect(False, 'B28', 'FDD')
     def test_lte_B38(self):
@@ -946,8 +878,8 @@ class ORSTest(WebsocketTestClass):
                   "dl_nr_arfcn": 380001,
                 },
             },
-            'the DL frequency must be a multiple of 100 kHz',
-            '0-ERROR.amarisoft',
+            'DL frequency of NR-ARFCN=380001 is not a multiple of 100 kHz',
+            '0-ERROR.CELL.cell1',
         )
 
     def test_invalid_param_lte_freq0(self):
@@ -964,9 +896,9 @@ class ORSTest(WebsocketTestClass):
 
 
     def test_vonr(self):
-        self.ssh_client.connect(self.ssh_ip, username='root', pkey=self.ssh_private_key)
-        self.ssh_client.exec_command('adb shell cmd connectivity airplane-mode enable')
-        self.ssh_client.close()
+        machine, = self.machines.values()
+        airplane_mode = 'adb shell cmd connectivity airplane-mode '
+        machine.check(airplane_mode + 'enable')
 
         self.logger.info(f"Checking VoNR")
 
@@ -986,10 +918,7 @@ class ORSTest(WebsocketTestClass):
         self.parameters["enb-gnb"]["cell1"]["tx_gain"] = 90
         self.parameters["enb-gnb"]["cell1"]["rx_gain"] = 60
 
-        for ref in self.parameters:
-          self.update_service(ref, "started", parameters=self.parameters[ref], lock=False)
-
-        self.wait_until_ready(True, ue_params['dl_nr_arfcn'], wait_ue=False, wait_core_network=True)
+        self.start_enb_gnb(True, ue_params['dl_nr_arfcn'])
 
         retry = True
 
@@ -1002,8 +931,7 @@ class ORSTest(WebsocketTestClass):
                 self.setup_core_network_websocket_connection()
                 self.setup_ims_websocket_connection()
                 self.setup_enb_websocket_connection()
-                self.ssh_client.connect(self.ssh_ip, username='root', pkey=self.ssh_private_key)
-                self.ssh_client.exec_command('adb shell cmd connectivity airplane-mode disable')
+                machine.check(airplane_mode + 'disable')
                 time.sleep(1.5)
                 for i in range(20):
                     time.sleep(0.1)
@@ -1018,8 +946,7 @@ class ORSTest(WebsocketTestClass):
             except (_exceptions.WebSocketConnectionClosedException, _exceptions.WebSocketBadStatusException, json.decoder.JSONDecodeError):
                 retry = True
             finally:
-                self.ssh_client.exec_command('adb shell cmd connectivity airplane-mode enable')
-                self.ssh_client.close()
+                machine.check(airplane_mode + 'enable')
                 self.close_core_network_websocket_connection()
                 self.close_ims_websocket_connection()
                 self.close_enb_websocket_connection()

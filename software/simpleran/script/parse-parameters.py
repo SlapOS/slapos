@@ -179,6 +179,9 @@ except (IndexError, ValueError):
     pass
 
 # Lan info
+# Default values for a machine without IPv4 address on its LAN interfaces
+lan_ipv4 = '0.0.0.0'
+lan_mac = '00:00:00:00:00:00'
 for i in netifaces.interfaces():
     if not (i.startswith('slaptun') or i.startswith('slaptap') or i.startswith('re6stnet') or i == 'lo'):
         a = netifaces.ifaddresses(i)
@@ -237,7 +240,7 @@ def ors_radio(config, publish, shared_list):
 
     # Call get-sdr-info script to detect hardware
     def get_sdr_info(channel, opt):
-        cmd = f"sudo -n {options['sdr-dir']}/get-sdr-info -{opt}"
+        cmd = f"sudo -n {options['script-dir']}/get-sdr-info -{opt}"
         if channel == 1:
             cmd += f' -c{channel}'
         return subprocess.check_output(cmd.split(' ')).decode()
@@ -329,6 +332,13 @@ def ors_radio(config, publish, shared_list):
             else:
                 config[c]['enable_cell'] = True
                 config[c]['cell_type'] = 'eNB'
+
+    # All the cells are disabled by the parameters: do not run lteenb. This is
+    # not an error, contrary to a cell that is disabled below because its
+    # hardware is not detected: then the previous lteenb continues to run.
+    if sr_type != 'ue' and not any(
+            config[c].get('enable_cell', c == 'cell1') for c in ['cell1', 'cell2']):
+        config['enable_amarisoft'] = False
 
     # For ORS Classic, disable cell2
     if 'enable_cell' not in config['cell2']:
@@ -1552,6 +1562,8 @@ if sr_type == 'view':
     options['sdr100'] = "1" if config.get('sdr100', False) else "0"
 
 if sr_type == 'core-network':
+    # The core network does not use the SDR board: it needs the unpatched build
+    options['sdr100'] = "1"
     gtp_localhost_addr = '127.0.1.100'
     config.update(
         {
