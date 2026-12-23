@@ -19,7 +19,7 @@ git reset --hard origin/1.0
 git clean -f
 
 # Merge master
-git merge origin/master -m "Update Release Candidate"
+git merge --no-ff origin/master -m "Update Release Candidate"
 
 # Revert changes from master
 git diff HEAD..origin/master | git apply
