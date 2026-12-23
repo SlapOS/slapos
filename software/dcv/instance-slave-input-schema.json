@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": [
+    "name"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "name": {
+      "title": "Name",
+      "description": "Validated host name, like www.example.com. One certificate is issued for the name and its wildcard, like *.www.example.com.",
+      "type": "string",
+      "pattern": "^([a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\\.)+[a-zA-Z]{2,63}$"
+    },
+    "txt": {
+      "title": "[EXPERT] Static TXT Values",
+      "description": "Serve these TXT values at the CNAME target instead of issuing a certificate, to check the delegation without the ACME server.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

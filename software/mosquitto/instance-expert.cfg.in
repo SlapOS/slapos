@@ -1,0 +1,25 @@
+[buildout]
+parts =
+  mosquitto-service
+  publish-connection-parameter
+
+[directory]
+recipe = slapos.cookbook:mkdirectory
+home = ${buildout:directory}
+etc = ${:home}/etc
+service = ${:etc}/service
+
+[mosquitto-config-file]
+recipe = slapos.recipe.template
+inline = {{ dumps(slapparameter_dict['conf-text']) }}
+output = ${directory:etc}/${:_buildout_section_name_}.cfg
+
+[mosquitto-service]
+recipe = slapos.cookbook:wrapper
+command-line = {{ mosquitto_location }}/sbin/mosquitto -c ${mosquitto-config-file:output}
+wrapper-path = ${directory:service}/mosquitto-service
+hash-files = ${mosquitto-config-file:output}
+
+[publish-connection-parameter]
+recipe = slapos.cookbook:publish.serialised
+info = This instance is completely custom and SlapOS doesn't know anything about it hence you see no parameters. This service is not monitored.

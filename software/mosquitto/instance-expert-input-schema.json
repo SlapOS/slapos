@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Parameters to instantiate Mosquitto in expert mode",
+  "additionalProperties": false,
+  "required": [
+    "conf-text"
+  ],
+  "properties": {
+    "conf-text": {
+      "title": "Configuration",
+      "description": "Full Mosquitto configuration. See: https://mosquitto.org/man/mosquitto-conf-5.html",
+      "type": "string",
+      "textarea": true
+    }
+  }
+}

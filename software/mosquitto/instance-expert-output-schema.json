@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Values returned by Mosquitto instantiation in expert mode",
+  "additionalProperties": false,
+  "properties": {
+    "info": {
+      "title": "Information",
+      "description": "Message about the expert instance",
+      "type": "string"
+    }
+  }
+}

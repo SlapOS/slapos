@@ -1,0 +1,227 @@
+{#- Root of the dcv software type: requests the nameservers, and runs the
+    node which checks each validated name, runs the ACME client writing
+    challenge values to all nameservers, and publishes the result to the
+    shared instance. -#}
+{%- set zone = parameter_dict['zone'].rstrip('.').lower() -%}
+{%- set nameserver_dict = parameter_dict['nameserver-dict'] -%}
+{%- set nameserver_list = nameserver_dict | sort -%}
+{%- set slave_list = [] -%}
+{%- set txt_dict = {} -%}
+{%- for shared in json_module.loads(shared_list_json) -%}
+{%-   set name = shared['parameters']['name'].lower() -%}
+{%-   set txt = shared['parameters'].get('txt', []) -%}
+{%-   do slave_list.append({'reference': shared['reference'], 'name': name, 'txt': txt}) -%}
+{%-   if txt -%}
+{%-     do txt_dict.__setitem__(name ~ '.' ~ zone, txt) -%}
+{%-   endif -%}
+{%- endfor -%}
+{#- the addresses of the parent zone records, where the ACME servers ask -#}
+{%- set public_nameserver_list = [] -%}
+{%- for host in nameserver_list -%}
+{%-   for key in ('ipv6', 'ipv4') if nameserver_dict[host].get(key) -%}
+{%-     do public_nameserver_list.append([nameserver_dict[host][key], 53]) -%}
+{%-   endfor -%}
+{%- endfor -%}
+{%- macro dollar(value) -%}{{ value | replace('$', '$$') }}{%- endmacro %}
+
+[buildout]
+extends = {{ template_monitor }}
+parts =
+  monitor-base
+  publish
+  dcv-update
+  dcv-node-cron
+  logrotate-entry-dcv-node
+  dcv-check-promise
+{%- if public_nameserver_list %}
+  dcv-check-public-promise
+{%- endif %}
+
+eggs-directory = {{ eggs_directory }}
+develop-eggs-directory = {{ develop_eggs_directory }}
+offline = true
+
+[slap-configuration]
+recipe = slapos.cookbook:slapconfiguration.serialised
+computer = ${slap-connection:computer-id}
+partition = ${slap-connection:partition-id}
+url = ${slap-connection:server-url}
+key = ${slap-connection:key-file}
+cert = ${slap-connection:cert-file}
+
+[directory]
+recipe = slapos.cookbook:mkdirectory
+etc = ${buildout:directory}/etc
+bin = ${buildout:directory}/bin
+srv = ${buildout:directory}/srv
+var = ${buildout:directory}/var
+log = ${:var}/log
+lego = ${:srv}/lego
+
+[tsig]
+recipe = slapos.cookbook:generate.password
+storage-path = ${directory:etc}/.tsig-secret
+# alphanumeric with a length multiple of 4 is valid base64
+bytes = 44
+
+{% for host in nameserver_list -%}
+{%-   set entry = nameserver_dict[host] %}
+[request-nameserver-{{ loop.index }}]
+<= slap-connection
+recipe = slapos.cookbook:requestoptional.serialised
+name = {{ host }}
+software-url = ${slap-connection:software-release-url}
+software-type = dcv-nameserver
+state = {{ entry.get('state', 'started') }}
+{%-   if entry.get('computer-guid') %}
+sla-computer_guid = {{ entry['computer-guid'] }}
+{%-   endif %}
+return = ipv4 ipv6 port
+config-zone = {{ zone }}
+config-port = {{ entry.get('port', 5353) }}
+config-nameserver-list = {{ json_module.dumps(nameserver_list) }}
+config-soa-email = {{ dollar(parameter_dict.get('soa-email', 'hostmaster@' ~ zone)) }}
+config-tsig-key-name = dcv
+config-tsig-secret = ${tsig:passwd}
+config-update-from = {{ ipv6 }}
+config-slave-list = {{ dollar(json_module.dumps(slave_list)) }}
+{% endfor %}
+
+[dcv-update-config]
+recipe = slapos.recipe.template
+output = ${directory:etc}/dcv-update.json
+inline =
+  {"zone": "{{ zone }}",
+   "source": "{{ ipv6 }}",
+   "tsig-key-name": "dcv",
+   "tsig-secret": "${tsig:passwd}",
+   "nameserver-list": [
+{%- for host in nameserver_list %}
+     ["${request-nameserver-{{ loop.index }}:connection-ipv6}", {{ nameserver_dict[host].get('port', 5353) }}]{{ ',' if not loop.last }}
+{%- endfor %}
+   ]}
+
+[dcv-update]
+recipe = slapos.cookbook:wrapper
+command-line = {{ dcv_python }} {{ dcv_script }} --config ${dcv-update-config:output} update
+wrapper-path = ${directory:bin}/dcv-update
+
+[dcv-ca-certificate]
+recipe = slapos.recipe.template
+output = ${directory:etc}/acme-ca-certificate.pem
+inline =
+  {{ dollar(parameter_dict.get('acme-ca-certificate', '')) | indent(2) }}
+
+[dcv-node-config]
+recipe = slapos.recipe.template
+output = ${directory:etc}/dcv-node.json
+inline =
+  {"lego": "{{ lego }}",
+   "path": "${directory:lego}",
+   "update": "${dcv-update:wrapper-path}",
+   "ca-certificate": "{{ '${dcv-ca-certificate:output}' if parameter_dict.get('acme-ca-certificate') else '' }}",
+   "directory-url": {{ dollar(json_module.dumps(parameter_dict['acme-directory-url'])) }},
+   "email": {{ dollar(json_module.dumps(parameter_dict.get('acme-email', ''))) }},
+   "renew-days": {{ parameter_dict['acme-renew-days'] | int }},
+   "propagation-wait": {{ parameter_dict['acme-propagation-wait'] | int }},
+   "zone": "{{ zone }}",
+   "cname-resolver": {{ dollar(json_module.dumps(parameter_dict.get('cname-resolver', ''))) }},
+   "reference-list": {{ dollar(reference_list_json) }},
+   "instance-db-path": {{ json_module.dumps(instance_db_path) }},
+   "requestinstance-db-path": "${directory:var}/dcv-published.sqlite",
+   "state-path": "${directory:var}/dcv-state.json",
+   "lock-path": "${directory:var}/dcv-node.lock",
+   "log": "${directory:log}/dcv-node.log",
+   "server-url": "${slap-connection:server-url}",
+   "key-file": "${slap-connection:key-file}",
+   "cert-file": "${slap-connection:cert-file}",
+   "computer-id": "${slap-connection:computer-id}",
+   "partition-id": "${slap-connection:partition-id}"}
+
+[dcv-node]
+recipe = slapos.cookbook:wrapper
+command-line = {{ dcv_python }} {{ dcv_script }} --config ${dcv-node-config:output} node
+wrapper-path = ${directory:bin}/dcv-node
+
+# The node runs every minute, and its promise fails only when a run fails.
+# A problem of a name is published to its shared instance, not to the root
+# partition, as the domain owner fixes it.
+[dcv-node-cron]
+<= macro.cron-with-promise
+cron-entries = ${cron:cron-entries}
+name = dcv-node
+frequency = * * * * *
+command = ${dcv-node:wrapper-path}
+
+[logrotate-entry-dcv-node]
+<= logrotate-entry-base
+name = dcv-node
+log = ${directory:log}/dcv-node.log
+
+[dcv-check-config]
+recipe = slapos.recipe.template
+output = ${directory:etc}/dcv-check.json
+inline =
+  {"zone": "{{ zone }}",
+   "txt-dict": {{ dollar(json_module.dumps(txt_dict)) }},
+   "nameserver-list": [
+{%- for host in nameserver_list %}
+     ["${request-nameserver-{{ loop.index }}:connection-ipv6}", {{ nameserver_dict[host].get('port', 5353) }}]{{ ',' if not loop.last }}
+{%- endfor %}
+   ]}
+
+[dcv-check]
+recipe = slapos.cookbook:wrapper
+command-line = {{ dcv_python }} {{ dcv_script }} --config ${dcv-check-config:output} check
+wrapper-path = ${directory:bin}/dcv-check
+
+[dcv-check-promise]
+<= monitor-promise-base
+promise = check_command_execute
+name = dcv-nameservers.py
+config-command = ${dcv-check:wrapper-path}
+
+[dcv-check-public-config]
+recipe = slapos.recipe.template
+output = ${directory:etc}/dcv-check-public.json
+inline =
+  {"zone": "{{ zone }}",
+   "txt-dict": {{ dollar(json_module.dumps(txt_dict)) }},
+   "nameserver-list": {{ json_module.dumps(public_nameserver_list) }}}
+
+[dcv-check-public]
+recipe = slapos.cookbook:wrapper
+command-line = {{ dcv_python }} {{ dcv_script }} --config ${dcv-check-public-config:output} check
+wrapper-path = ${directory:bin}/dcv-check-public
+
+[dcv-check-public-promise]
+recipe = slapos.cookbook:promise.plugin
+eggs = slapos.core
+file = {{ dcv_promise_public }}
+output = ${directory:plugins}/dcv-public-nameservers.py
+config-command = ${dcv-check-public:wrapper-path}
+# a failure is for the computer administrator, the instance has nothing
+# to process again
+config-bang-on-failure = false
+
+[publish]
+<= monitor-publish
+recipe = slapos.cookbook:publish.serialised
+zone = {{ zone }}
+parent-record =
+{%- for host in nameserver_list %}
+  {{ zone }}. NS {{ host }}.
+{%- endfor %}
+{%- for host in nameserver_list %}
+{%-   if nameserver_dict[host].get('ipv4') %}
+  {{ host }}. A {{ nameserver_dict[host]['ipv4'] }}
+{%-   endif %}
+{%-   if nameserver_dict[host].get('ipv6') %}
+  {{ host }}. AAAA {{ nameserver_dict[host]['ipv6'] }}
+{%-   endif %}
+{%- endfor %}
+{%- for host in nameserver_list %}
+{{ host }}-ipv4 = ${request-nameserver-{{ loop.index }}:connection-ipv4}
+{{ host }}-ipv6 = ${request-nameserver-{{ loop.index }}:connection-ipv6}
+{{ host }}-port = ${request-nameserver-{{ loop.index }}:connection-port}
+{%- endfor %}

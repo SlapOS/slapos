@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Values returned for a validated name",
+  "properties": {
+    "challenge-name": {
+      "title": "Challenge Name",
+      "description": "Name in the owner's zone to point at the CNAME target.",
+      "type": "string"
+    },
+    "cname-target": {
+      "title": "CNAME Target",
+      "description": "Target of the owner's CNAME record.",
+      "type": "string"
+    },
+    "cname-record": {
+      "title": "CNAME Record",
+      "description": "Record for the owner's zone, with fully qualified names.",
+      "type": "string"
+    },
+    "cname-status": {
+      "title": "CNAME Status",
+      "description": "State of the owner's CNAME at the last check: ok, missing, wrong (a CNAME to another target), or unknown when the name cannot be resolved.",
+      "type": "string",
+      "enum": [
+        "ok",
+        "missing",
+        "wrong",
+        "unknown"
+      ]
+    },
+    "#error": {
+      "title": "Error",
+      "description": "Problem of the name: a missing or wrong CNAME of the owner, or the error of the ACME server for a failed order or renewal. Absent when the name has no problem.",
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

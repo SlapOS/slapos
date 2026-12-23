@@ -2,6 +2,42 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "description": "Values returned by mosquitto's instantiation.",
   "additionalProperties": false,
-  "properties": {},
+  "properties": {
+    "ipv4": {
+      "title": "IPv4 address",
+      "description": "IPv4 address of the MQTT listener",
+      "type": "string"
+    },
+    "ipv6": {
+      "title": "IPv6 address",
+      "description": "IPv6 address of the MQTT listener",
+      "type": "string"
+    },
+    "port": {
+      "title": "Port",
+      "description": "Port of the MQTT listeners",
+      "type": "string"
+    },
+    "ipv4-url": {
+      "title": "IPv4 URL",
+      "description": "MQTT URL of the IPv4 listener",
+      "type": "string"
+    },
+    "ipv6-url": {
+      "title": "IPv6 URL",
+      "description": "MQTT URL of the IPv6 listener",
+      "type": "string"
+    },
+    "username": {
+      "title": "Username",
+      "description": "Username to connect to the MQTT listeners",
+      "type": "string"
+    },
+    "password": {
+      "title": "Password",
+      "description": "Password to connect to the MQTT listeners",
+      "type": "string"
+    }
+  },
   "type": "object"
 }

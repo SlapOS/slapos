@@ -527,7 +527,7 @@ class Relay(E2ETestCase):
       state = state
     )
     # Request two backend mail servers with relays
-    cls.mail_servers = [
+    cls.mail_servers = mail_servers = [
       cls.requestMailServer(domain, state) for domain in cls.mail_server_domains
     ]
     # Request one unrelated mail server unknown to the relay cluster
@@ -546,6 +546,16 @@ class Relay(E2ETestCase):
       # We don't need to reprocess the partitions the second time, when
       # the relay cluster already returns a non-empty connection dict.
       cls.waitForInstance()
+    if not all(s.getConnectionParameterDict() for s in mail_servers):
+      # Due to brittle "publish only new accounts" logic, mail servers must be
+      # ready before requesting mail accounts, as otherwise account connection
+      # parameters may never be published. XXX: this is a defect.
+      cls.waitForInstance()
+    # Request dedicated accounts on mail2 for inbound -> backend fingerprint
+    # tests, to avoid caching verification results
+    mail2 = mail_servers[1]
+    mail2.alice = cls.requestMailAccount('alice', mail2, {}, state)
+    # Request various shared domain redirection
     cls.available_ipv6 = available_ipv6 = (
       cls.getPartitionIPv6(cp.getId())
       for cp in cls.slap.computer.getComputerPartitionList()
@@ -869,6 +879,93 @@ class Relay(E2ETestCase):
           to_addrs=[mail1.testmail],
           msg="Subject: Send to relay without client certificate\n\n" + body,
         )
+
+  def test_relay_outbound_to_backend_fingerprint_verified(self):
+    mail1, mail2 = self.mail_servers[:2]
+    # Sanity checks
+    outbound_logs = self.partitionPath(
+      self.relay_nodes[0], 'var', 'log', 'outbound_postfix.log'
+    )
+    err_line = (
+      "server certificate verification failed for %(0)s[%(0)s]:%(1)s"
+        % {str(i): v for i, v in enumerate(self.smtpAddrOf(mail2))}
+    )
+    with open(outbound_logs) as f:
+      self.assertNotIn(err_line, f.read())
+    # Prepare to authenticate as mail1
+    cert_bundle = self.partitionPath(
+      mail1, 'etc', 'postfix', 'ssl', 'postfix-backend.bundle.pem'
+    )
+    mail1_ssl_context = self.client_ssl_context(cert_bundle)
+    # Rotate mail2 certificates without informing the relay
+    rotate = self.partitionPath(mail2, 'bin', 'postfix-certificate-rotate')
+    for _ in range(2):
+      subprocess.check_output((rotate))
+      self.slapos('node', 'instance', '--only', mail2.getId())
+    # Send to outbound addressed to mail2
+    err_body = "(Mail1 --->) Outbound --x--> Mail2"
+    with smtplib.SMTP(**self.relay_outbound) as smtp:
+      smtp.starttls(context=mail1_ssl_context)
+      smtp.sendmail(
+        from_addr=mail1.testmail,
+        to_addrs=[mail2.testmail],
+        msg="Subject: Mail2 fingerprint is invalid\n\n" + err_body,
+      )
+    # Check outbound refuses to send to mail2
+    self.check_not_in_inbox(mail2.test, err_body)
+    with open(outbound_logs) as f:
+      self.assertIn(err_line, f.read())
+    # Reprocess relay to inform of certificate rotation
+    self.slapos('node', 'instance', '--only', self.relay_cluster.getId())
+    relay_nodes = ','.join(p.getId() for p in self.relay_nodes)
+    self.slapos('node', 'instance', '--only', relay_nodes)
+    # Check outbound accepts to send to mail2
+    ok_body = "(Mail1 --->) Outbound ---> Mail2"
+    with smtplib.SMTP(**self.relay_outbound) as smtp:
+      smtp.starttls(context=mail1_ssl_context)
+      smtp.sendmail(
+        from_addr=mail1.testmail,
+        to_addrs=[mail2.testmail],
+        msg="Subject: Mail2 fingerprint is verified\n\n" + ok_body,
+      )
+    self.check_inbox(mail2.test, ok_body)
+
+  def test_relay_inbound_to_backend_fingerprint_verified(self):
+    unknown = self.unknown_mailserver
+    mail2 = self.mail_servers[1]
+    # Use a dedicated recpient account to ensure recipient is not yet cached
+    # in verify cache, so that this tet behaves consistently.
+    self.activate_mail_account(mail2.alice, 'alice123')
+    # Rotate mail2 certificates without informing the relay
+    rotate = self.partitionPath(mail2, 'bin', 'postfix-certificate-rotate')
+    for _ in range(2):
+      subprocess.check_output((rotate))
+      self.slapos('node', 'instance', '--only', mail2.getId())
+    # Check inbound refuses to send to alice@mail2
+    err_body = "(Unknown --->) Inbound --x--> Alice@Mail2"
+    with self.assertRaises(smtplib.SMTPRecipientsRefused) as exc:
+      with smtplib.SMTP(**self.relay_inbound) as smtp:
+        smtp.starttls()
+        smtp.sendmail(
+          from_addr=unknown.testmail,
+          to_addrs=[mail2.alice.mail],
+          msg="Subject: Mail2 fingerprint is invalid\n\n" + err_body,
+        )
+      self.assertIn("Server certificate not verified", str(exc.exception))
+    # Reprocess relay to inform of certificate rotation
+    self.slapos('node', 'instance', '--only', self.relay_cluster.getId())
+    relay_nodes = ','.join(p.getId() for p in self.relay_nodes)
+    self.slapos('node', 'instance', '--only', relay_nodes)
+    # Check inbound accepts to send to mail2
+    ok_body = "(Unknown --->) Inbound ---> Alice@Mail2"
+    with smtplib.SMTP(**self.relay_inbound) as smtp:
+      smtp.starttls()
+      smtp.sendmail(
+        from_addr=unknown.testmail,
+        to_addrs=[mail2.alice.mail],
+        msg="Subject: Mail2 fingerprint is verified\n\n" + ok_body,
+      )
+    self.check_inbox(mail2.alice, ok_body)
 
   def test_relay_auth_sender_to_untransportable_recipient_rejected(self):
     """Mail from an authentified backend domain that does not have a proxy
@@ -1481,7 +1578,7 @@ class E2E(E2ETestCase):
     # check relay nodes before rotation
     for relay_node in self.relay_nodes:
       relay_node.tls_policy_map = self.partitionPath(
-        relay_node, 'etc', 'postfix', 'outbound', 'backend_tls_policy_map')
+        relay_node, 'etc', 'postfix', 'backend_tls_policy_map')
       with open(relay_node.tls_policy_map) as f:
         tls_policy_map = f.read()
       self.assertIn(tls_fingerprint, tls_policy_map)
